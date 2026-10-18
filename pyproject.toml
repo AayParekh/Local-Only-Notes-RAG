@@ -1,0 +1,40 @@
+[project]
+name = "journal-rag"
+version = "0.1.0"
+description = "Local search and cited answers over a personal notes archive"
+readme = "README.md"
+authors = [
+    { email = "parekh.aa@husky.neu.edu" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ollama>=0.6.3",
+    "pandas>=3.0.6",
+    "pyarrow>=26.0.0",
+    "pyyaml>=6.0.3",
+    "rank-bm25>=0.2.2",
+    "sentence-transformers>=6.1.0",
+    "snowballstemmer>=3.1.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+# Import sorting mirrors eslint-plugin-simple-import-sort: groups separated by a blank line,
+# `import x` and `from x import` interleaved by module name, names sorted case-insensitively.
+[tool.ruff]
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["I"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+order-by-type = false
+known-first-party = ["journal_rag"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.1",
+]

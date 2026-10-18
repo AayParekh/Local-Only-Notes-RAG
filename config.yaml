@@ -1,0 +1,20 @@
+# paths (outside the repo, private)
+data_dir: "~/Documents/journal-data"
+questions_file: "~/Documents/journal-data/eval/questions.csv"   # optional; defaults to <data_dir>/eval/questions.csv
+
+# models
+embed_model: "BAAI/bge-small-en-v1.5"
+llm_model: "qwen3.5:4b"
+
+# chunking
+chunk_tokens: 400
+overlap_tokens: 50
+header_on: true
+
+# retrieval
+search_method: "hybrid"   # dense | bm25 | hybrid
+bm25_stem: true           # KB:SPEC (§7) baseline has stemming on
+k_candidates: 50
+rrf_k: 60
+rerank_on: false          # KB:TODO (§5.5) not read by any code yet; rerank.py is planned
+k_final: 8

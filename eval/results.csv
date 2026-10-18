@@ -1,0 +1,6 @@
+timestamp,commit,split,kinds,embed_model,chunk_tokens,overlap_tokens,header_on,search_method,bm25_stem,k_candidates,rrf_k,questions_sha,n_questions,n_retrieval,recall5,n_recall5,mrr,n_capped,capped_recall20,capped_recall50,recall5_fact,mrr_fact,recall5_list,mrr_list,recall5_multi-note,mrr_multi-note,recall5_opinion,mrr_opinion,recall5_pick,mrr_pick
+2026-10-17T20:58:23,none,dev,all,BAAI/bge-small-en-v1.5,400,50,True,hybrid,True,50,60,ddcbf1611e6e,50,42,0.8618,41,0.749,1,1.0,1.0,0.75,0.6212,0.8889,0.8287,0.5833,0.8095,1.0,0.875,1.0,0.6875
+2026-10-17T21:08:24,none,dev,all,BAAI/bge-small-en-v1.5,400,50,True,hybrid,True,50,60,ddcbf1611e6e,50,42,0.8618,41,0.749,1,1.0,1.0,0.75,0.6212,0.8889,0.8287,0.5833,0.8095,1.0,0.875,1.0,0.6875
+2026-10-17T21:09:37,none,dev,all,BAAI/bge-small-en-v1.5,400,50,True,dense,True,50,60,ddcbf1611e6e,50,42,0.8984,41,0.8061,1,0.875,0.875,0.8333,0.7049,1.0,1.0,0.4583,0.8063,1.0,0.9167,1.0,0.6292
+2026-10-17T21:09:47,none,dev,all,BAAI/bge-small-en-v1.5,400,50,True,bm25,True,50,60,ddcbf1611e6e,50,42,0.7642,41,0.6486,1,1.0,1.0,0.6667,0.5052,0.8889,0.7444,0.5833,0.6722,0.875,0.8333,0.75,0.5563
+2026-10-17T21:09:57,none,dev,all,BAAI/bge-small-en-v1.5,400,50,True,hybrid,True,50,60,ddcbf1611e6e,50,42,0.8618,41,0.749,1,1.0,1.0,0.75,0.6212,0.8889,0.8287,0.5833,0.8095,1.0,0.875,1.0,0.6875
