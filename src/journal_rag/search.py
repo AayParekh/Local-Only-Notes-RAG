@@ -7,6 +7,7 @@ import snowballstemmer
 
 from journal_rag.config import load_config
 from journal_rag.embed import embed_query, load_index
+from journal_rag.rerank import rerank
 
 # KB:SPEC (§5.4) BM25 tokens are lowercase alphanumerics; optional Snowball stemming (`bm25_stem`).
 # KB:LIMIT no stopword removal yet, so common words in a question can pull in unrelated chunks.
@@ -50,7 +51,7 @@ def rrf(rankings, k):
 
 # Search the chunks for the question, returning a list of (index, score) pairs
 # KB:SPEC (§5.4) collapse=True keeps the best chunk per note (for scoring); collapse=False keeps every chunk (for generation).
-# KB:TODO (§5.5) rerank step goes between fusion and the top_k cut (cfg rerank_on / k_final).
+# KB:SPEC (§5.5) with cfg rerank_on, rerank.py re-orders the fused candidates before the top_k cut; scores then come from the cross-encoder.
 # KB:GOTCHA the score scale depends on `method` (cosine, BM25, or RRF), so compare scores only within one method.
 def search(question, cfg, model, chunks, vecs, top_k=5, kinds=None,
            collapse=True, method=None):
@@ -73,6 +74,8 @@ def search(question, cfg, model, chunks, vecs, top_k=5, kinds=None,
         ranked = [(i, float(bm25[i])) for i in top_ids(bm25, n, positive_only=True)]
     else:
         ranked = rrf([top_ids(dense, n), top_ids(bm25, n, positive_only=True)], cfg["rrf_k"])
+    if cfg.get("rerank_on"):
+        ranked = rerank(question, ranked, chunks, cfg)
 
     hits, seen = [], set()
     for i, s in ranked:

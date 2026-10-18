@@ -83,7 +83,8 @@ journal-rag/
     search.py generate.py
     sample_notes.py prep_questions.py evaluate.py        # evaluate.py: code written, save it here
     sweep.py compare.py                                  # code written
-    (planned) rerank.py tools.py agent.py server.py
+    rerank.py                                            # code written
+    (planned) tools.py agent.py server.py
 ```
 The package and repo are still named `journal_rag` / `journal-rag`. Renaming is optional; do it in one commit if at all, since every import uses the package name.
 
@@ -120,7 +121,7 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - `collapse=True` (default) keeps the best chunk per note, for scoring. `collapse=False` keeps every chunk, for generation, so a log-style note can contribute several chunks.
 - Observation on one question (a fact stored in a table): the answer chunk ranked 12th with dense, 2nd with BM25, 5th with hybrid. That is a lead, not a result; BM25 wins when question and note share words and may lose on paraphrases.
 
-**5.5 Rerank** (`rerank.py`) **[planned]**
+**5.5 Rerank** (`rerank.py`) **[code written]**
 - `CrossEncoder("BAAI/bge-reranker-base")`: scores each (question, chunk) pair for the top `k_candidates`, keeps `k_final`. Truncate pairs to 512 tokens.
 - Tested as on/off on top of the best retrieval setup. It may interact with other settings (a reranker helps a weak retriever more than a strong one), which a one-knob-at-a-time search can miss.
 - Unchecked before building: download size and per-question latency on MPS.

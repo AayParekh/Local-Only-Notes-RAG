@@ -26,7 +26,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-from journal_rag.config import LOGGED_KEYS, RESULTS_PATH
+from journal_rag.config import LOGGED_KEYS, OLD_ROW_DEFAULTS, RESULTS_PATH
 
 CAT_PREFIX = "recall5_"
 METRICS = ["recall5", "mrr", "n_recall5", "capped_recall20", "capped_recall50", "context_all", "answer_acc", "citations_ok"]
@@ -79,9 +79,11 @@ def main():
     older = int((df["questions_sha"] != sha).sum())
     df = df[df["questions_sha"] == sha]
     config_cols = LOGGED_KEYS + ["kinds"]
-    for c in config_cols:   # rows logged before a key was added have no such column
+    for c in config_cols:   # rows logged before a key was added have no such column, or a blank in it
         if c not in df.columns:
             df[c] = ""
+        if c in OLD_ROW_DEFAULTS:
+            df.loc[df[c] == "", c] = OLD_ROW_DEFAULTS[c]
     df = df.drop_duplicates(config_cols, keep="last").copy()   # rows are appended in time order
 
     cats = [c for c in df.columns if c.startswith(CAT_PREFIX) and (df[c] != "").any()]

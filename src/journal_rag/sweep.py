@@ -8,8 +8,8 @@ Each KEY=v1,v2 is a config.yaml key (or `kinds`: all, personal, quotes, or perso
 product, one `python -m journal_rag.evaluate` process per combination, each appending a row to eval/results.csv.
 Compare them with `python -m journal_rag.compare`.
 
-Offline by default (HF_HUB_OFFLINE=1). The one exception is the first run of an embedding model that is not in the
-Hugging Face cache yet: that run goes online to download the model (model files only, no note text), and later runs
+Offline by default (HF_HUB_OFFLINE=1). The one exception is the first run of an embedding model (or, with
+rerank_on=true, the reranker) that is not in the Hugging Face cache yet: that run goes online to download the model (model files only, no note text), and later runs
 are offline again. Every embed_model must already have an entry in PREFIXES (embed.py), checked before anything runs.
 Never touches the holdout, and never passes --answers: run those yourself on the top two or three configurations.
 Prints settings, recall@5, MRR and context recall only (evaluate's own output is hidden unless a run fails).
@@ -26,7 +26,7 @@ import time
 
 import pandas as pd
 
-from journal_rag.config import git_commit, load_config, RESULTS_PATH
+from journal_rag.config import git_commit, load_config, RERANK_MODEL, RESULTS_PATH
 
 KINDS = "kinds"   # not a config key: evaluate takes it as --kinds, so it can be swept like one
 
@@ -101,7 +101,9 @@ def main():
     for n, combo in enumerate(combos, 1):
         label = ", ".join(f"{k}={v}" for k, v in combo.items())
         # KB:DECISION (§5.8) a model missing from the HF cache runs online (first run only; the download caches it), else offline.
-        online = not model_cached(combo.get("embed_model", cfg["embed_model"]))
+        reranking = yaml.safe_load(str(combo.get("rerank_on", cfg["rerank_on"]))) is True
+        online = not all(model_cached(m) for m in [combo.get("embed_model", cfg["embed_model"])]
+                         + ([RERANK_MODEL] if reranking else []))
         env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
         if not online:
             env["HF_HUB_OFFLINE"] = "1"
