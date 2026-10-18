@@ -15,6 +15,8 @@ MRR is 1 / rank of the first gold note found (0 if none in the top 50), whatever
 Context recall (no model, answerable questions): the top k_final chunks are what generation would send; a question
 counts if every phrase of its expected_answer (split on |) appears in them. It tells "the answer never reached the
 model" from "the model ignored it", and set k_final=50 gives the most any re-ranking of the candidates could reach.
+It also reports how many questions have all their phrases in the gold notes' own text: when that is below 100%, some
+phrases are worded differently from the notes, and no retrieval change can raise context recall past that share.
 An `all` question with more than 5 gold notes cannot reach 100% recall@5, so it is left out of the
 recall@5 averages and reported at recall@20 and recall@50 instead.
 
@@ -120,8 +122,11 @@ def score_context(q, cfg, model, chunks, vecs, kinds):
         hits = search(r.question, cfg, model, chunks, vecs, top_k=cfg["k_final"], kinds=kinds, collapse=False)
         sent = "\n\n".join(chunks.at[i, "text"] for i, _ in hits)
         found = [phrase_in(k, sent) for k in keys]
+        gold = [n for n in r.answer_note_ids.split(";") if n]
+        gold_text = "\n\n".join(chunks.loc[chunks["note_id"].isin(gold), "text"])
         rows.append(dict(id=r.id, category=r.category, ctx_all=float(all(found)) if keys else float("nan"),
-                         ctx_cov=sum(found) / len(keys) if keys else float("nan")))
+                         ctx_cov=sum(found) / len(keys) if keys else float("nan"),
+                         gold_all=float(all(phrase_in(k, gold_text) for k in keys)) if keys else float("nan")))
     return pd.DataFrame(rows)
 
 
@@ -213,6 +218,7 @@ def main():
     print(f"\nCONTEXT (the top {cfg['k_final']} chunks generation would send; expected_answer phrases found in them)")
     print(f"  all phrases present  {fmt(ctx['ctx_all'].mean())}   over {ctx['ctx_all'].notna().sum()} questions")
     print(f"  phrases found (mean) {fmt(ctx['ctx_cov'].mean())}")
+    print(f"  all phrases in the gold notes themselves {fmt(ctx['gold_all'].mean())}   (the most context recall can reach)")
     print(f"\n  {'category':<13}{'n':>3}  recall@{K_HEADLINE}     MRR  context")
     for c in r5:
         print(f"  {c:<13}{n_cat[c]:>3}  {fmt(r5[c])}  {mrr[c]:6.3f}  {fmt(ctx_cat.get(c))}")
@@ -234,7 +240,8 @@ def main():
     for c in r5:
         row[f"recall{K_HEADLINE}_{c}"] = r5[c]
         row[f"mrr_{c}"] = mrr[c]
-    row.update(context_all=ctx["ctx_all"].mean(), context_cov=ctx["ctx_cov"].mean(), n_context=int(ctx["ctx_all"].notna().sum()))
+    row.update(context_all=ctx["ctx_all"].mean(), context_cov=ctx["ctx_cov"].mean(), context_gold=ctx["gold_all"].mean(),
+               n_context=int(ctx["ctx_all"].notna().sum()))
 
     if args.answers:
         print(f"\nANSWERS ({len(q)} questions, ~20 s each)")
@@ -254,7 +261,7 @@ def main():
 
     # KB:PRIVACY ids and numbers only, so this file is safe to commit. `counted` = in the recall@5 average (see ceiling rule above).
     per_q = ret[["id", "category", f"recall{K_HEADLINE}", "mrr"]].assign(counted=normal)
-    per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov"]], on="id", how="left")
+    per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov", "gold_all"]], on="id", how="left")
     if args.answers:
         per_q = per_q.merge(ans[["id", "correct"]], on="id", how="outer")   # answers also cover unanswerable questions
     PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)
