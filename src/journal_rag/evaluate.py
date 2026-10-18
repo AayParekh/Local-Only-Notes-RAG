@@ -12,6 +12,9 @@ Retrieval is scored at note level on the top 50 notes. Unanswerable questions ar
     any  one gold note is enough: recall@k is 1 if any gold note is in the top k, else 0
     all  every gold note is needed: recall@k is the fraction of gold notes in the top k
 MRR is 1 / rank of the first gold note found (0 if none in the top 50), whatever `needs` says.
+Context recall (no model, answerable questions): the top k_final chunks are what generation would send; a question
+counts if every phrase of its expected_answer (split on |) appears in them. It tells "the answer never reached the
+model" from "the model ignored it", and set k_final=50 gives the most any re-ranking of the candidates could reach.
 An `all` question with more than 5 gold notes cannot reach 100% recall@5, so it is left out of the
 recall@5 averages and reported at recall@20 and recall@50 instead.
 
@@ -102,6 +105,26 @@ def score_retrieval(q, cfg, model, chunks, vecs, kinds):
     return pd.DataFrame(rows)
 
 
+def phrases_of(r):
+    # KB:DECISION (§5.7) without a key_phrases column, expected_answer holds the phrases: split on | and ALL must appear.
+    # On 42 hand-reviewed replies the whole cell as one phrase passed 6/22 correct ones, all phrases 14/22, any phrase 18/22 (+2 partial).
+    raw = r.key_phrases if hasattr(r, "key_phrases") else r.expected_answer
+    return [k for k in raw.split(KEY_SEP) if k.strip()]
+
+
+def score_context(q, cfg, model, chunks, vecs, kinds):
+    """Per answerable question: are the expected phrases in the k_final chunks generation would send?"""
+    rows = []
+    for r in q[q["category"] != UNANSWERABLE].itertuples():
+        keys = phrases_of(r)
+        hits = search(r.question, cfg, model, chunks, vecs, top_k=cfg["k_final"], kinds=kinds, collapse=False)
+        sent = "\n\n".join(chunks.at[i, "text"] for i, _ in hits)
+        found = [phrase_in(k, sent) for k in keys]
+        rows.append(dict(id=r.id, category=r.category, ctx_all=float(all(found)) if keys else float("nan"),
+                         ctx_cov=sum(found) / len(keys) if keys else float("nan")))
+    return pd.DataFrame(rows)
+
+
 def answer_ok(reply, category, keys):
     not_found = "NOT FOUND" in reply.upper()
     if category == UNANSWERABLE:
@@ -112,9 +135,7 @@ def answer_ok(reply, category, keys):
 def score_answers(q, cfg, model, chunks, vecs, kinds):
     rows = []
     for r in q.itertuples():
-        # key_phrases (all must appear) when the column exists, else expected_answer is the one string to find
-        raw = r.key_phrases.split(KEY_SEP) if hasattr(r, "key_phrases") else [r.expected_answer]
-        keys = [k for k in raw if k.strip()]
+        keys = phrases_of(r)
         reply, _, _, problems = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
         ok = answer_ok(reply, r.category, keys)
         print(f"  {r.id:<8}{'correct' if ok else 'WRONG':<9}citations {'ok' if not problems else 'FLAGGED'}")
@@ -187,9 +208,14 @@ def main():
     r5 = by_category(ret, f"recall{K_HEADLINE}", normal)
     mrr = by_category(ret, "mrr")
     n_cat = ret.groupby("category").size()
-    print(f"\n  {'category':<13}{'n':>3}  recall@{K_HEADLINE}     MRR")
+    ctx = score_context(q, cfg, model, chunks, vecs, args.kinds)
+    ctx_cat = by_category(ctx, "ctx_all")
+    print(f"\nCONTEXT (the top {cfg['k_final']} chunks generation would send; expected_answer phrases found in them)")
+    print(f"  all phrases present  {fmt(ctx['ctx_all'].mean())}   over {ctx['ctx_all'].notna().sum()} questions")
+    print(f"  phrases found (mean) {fmt(ctx['ctx_cov'].mean())}")
+    print(f"\n  {'category':<13}{'n':>3}  recall@{K_HEADLINE}     MRR  context")
     for c in r5:
-        print(f"  {c:<13}{n_cat[c]:>3}  {fmt(r5[c])}  {mrr[c]:6.3f}")
+        print(f"  {c:<13}{n_cat[c]:>3}  {fmt(r5[c])}  {mrr[c]:6.3f}  {fmt(ctx_cat.get(c))}")
     if args.verbose:
         print("\nPER QUESTION  (id, category, needs, gold notes, ranks of gold notes, recall@5, mrr)")
         for _, r in ret.iterrows():
@@ -208,11 +234,14 @@ def main():
     for c in r5:
         row[f"recall{K_HEADLINE}_{c}"] = r5[c]
         row[f"mrr_{c}"] = mrr[c]
+    row.update(context_all=ctx["ctx_all"].mean(), context_cov=ctx["ctx_cov"].mean(), n_context=int(ctx["ctx_all"].notna().sum()))
 
     if args.answers:
         print(f"\nANSWERS ({len(q)} questions, ~20 s each)")
         ans = score_answers(q, cfg, model, chunks, vecs, args.kinds)
         ans.to_csv(cfg["data_root"] / "answers_last.csv", index=False)
+        (cfg["data_root"] / "answers").mkdir(exist_ok=True)   # kept per run: review_answers pairs verdicts with a run_id
+        ans.to_csv(cfg["data_root"] / "answers" / f"{run_id}.csv", index=False)
         acc = by_category(ans, "correct")
         # KB:LIMIT (§5.7) upper bound: a hedged reply that contains the key phrases still counts, and any reply
         # containing NOT FOUND passes an unanswerable question. Read answers_last.csv yourself.
@@ -225,6 +254,7 @@ def main():
 
     # KB:PRIVACY ids and numbers only, so this file is safe to commit. `counted` = in the recall@5 average (see ceiling rule above).
     per_q = ret[["id", "category", f"recall{K_HEADLINE}", "mrr"]].assign(counted=normal)
+    per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov"]], on="id", how="left")
     if args.answers:
         per_q = per_q.merge(ans[["id", "correct"]], on="id", how="outer")   # answers also cover unanswerable questions
     PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)

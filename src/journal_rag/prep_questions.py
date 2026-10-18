@@ -23,8 +23,9 @@ key_phrases (optional column)
     punctuation and spaces removed.
     If the column exists, answerable rows need key_phrases, and expected_answer becomes
     a free-form reference answer for you to read (its length is no longer checked).
-    If the column is missing, the older rule applies: expected_answer itself is the
-    string that must appear.
+    If the column is missing, expected_answer holds the phrases instead: split on | and
+    ALL must appear (evaluate.py, textnorm.phrase_in: whole-word for digits-only items and
+    items of 2 characters or fewer, word-start otherwise).
 """
 import argparse
 from collections import Counter, defaultdict
@@ -323,17 +324,18 @@ def main():
         if cat == "pick" and has_keys and keys and not any(re.search(r"\d", k) for k in keys):
             warnings.append((rid, "pick question but no key phrase has a digit/date (heuristic)"))
 
-        # legacy mode (no key_phrases column): expected_answer is the string to match
+        # legacy mode (no key_phrases column): expected_answer holds |-separated phrases, all must appear
         if not has_keys and cat != UNANSWERABLE and expected:
-            if len(expected) > MAX_ANSWER_CHARS:
-                warnings.append((rid, "expected_answer is long: the substring scorer will almost "
-                                      "never match; use key phrases"))
+            phrases = [p.strip() for p in expected.split(KEY_SEP) if p.strip()]
+            if max(len(p) for p in phrases) > MAX_ANSWER_CHARS:
+                warnings.append((rid, "an expected_answer phrase is long: the substring scorer will almost "
+                                      "never match; use shorter phrases"))
             asks_link = any(w in r["question"].lower() for w in ("link", "url", "website", "code"))
             if expected.lower().startswith("http") and not asks_link:
                 warnings.append((rid, "expected_answer is a URL but the question does not ask for a link"))
-            if len(norm(expected)) <= SHORT_ANSWER_CHARS:
-                warnings.append((rid, "expected_answer is very short: a substring test also matches it "
-                                      "inside other words or numbers (e.g. 'no' in 'not found')"))
+            if min(len(norm(p)) for p in phrases) <= SHORT_ANSWER_CHARS:
+                warnings.append((rid, "an expected_answer phrase is very short: it is matched as a whole word, "
+                                      "so a reworded reply may miss it"))
 
         # key-phrase mode: check each phrase (by position only, never printing its text)
         if has_keys and cat != UNANSWERABLE and keys:
@@ -474,7 +476,7 @@ def main():
         print("clean file     : NOT written (hard errors; use --allow-errors to write anyway)")
     print(f"rows           : {len(q)} filled")
     print(f"notes          : {len(notes)}")
-    print(f"scoring mode   : {'key_phrases' if has_keys else 'expected_answer (no key_phrases column)'}")
+    print(f"scoring mode   : {'key_phrases' if has_keys else 'expected_answer, | separated, all must appear (no key_phrases column)'}")
     if id_bad_total:
         print(f"answer_note_ids: {id_bad_total} of {id_total} id(s) not found, in {id_bad_rows} of {id_rows} rows")
     else:

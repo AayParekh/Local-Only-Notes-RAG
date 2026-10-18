@@ -10,10 +10,11 @@ import subprocess
 
 import yaml
 
-# KB:SPEC (§4) config keys every run logs; add rerank_on and k_final when the reranker lands. compare.py uses the same list
+# KB:SPEC (§4) config keys every run logs; add rerank_on when the reranker lands. compare.py uses the same list
 # (plus `kinds`) to tell configurations apart, so keep one definition. It lives here so compare/sweep need not import torch.
+# KB:GOTCHA k_final changes only the answer stage and the context metric, never recall@5 (that is note level, top 50).
 LOGGED_KEYS = ["embed_model", "chunk_tokens", "overlap_tokens", "header_on", "search_method",
-               "bm25_stem", "k_candidates", "rrf_k"]
+               "bm25_stem", "k_candidates", "rrf_k", "k_final"]
 RESULTS_PATH = Path("eval/results.csv")   # relative to the repo root, like config.yaml
 # KB:SPEC (§5.7) one file per run (ids and scores only, no text); compare.py pairs them by question to test differences.
 PER_QUESTION_DIR = RESULTS_PATH.parent / "per_question"

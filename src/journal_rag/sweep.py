@@ -12,7 +12,7 @@ Offline by default (HF_HUB_OFFLINE=1). The one exception is the first run of an 
 Hugging Face cache yet: that run goes online to download the model (model files only, no note text), and later runs
 are offline again. Every embed_model must already have an entry in PREFIXES (embed.py), checked before anything runs.
 Never touches the holdout, and never passes --answers: run those yourself on the top two or three configurations.
-Prints settings, recall@5 and MRR only (evaluate's own output is hidden unless a run fails).
+Prints settings, recall@5, MRR and context recall only (evaluate's own output is hidden unless a run fails).
 
 A sweep does not re-chunk: a new chunk_tokens/overlap_tokens/header_on needs its chunks file from chunk.py first
 (edit config.yaml and re-run chunk.py).
@@ -71,7 +71,7 @@ def evaluate_cmd(combo):
 
 def last_scores():
     row = pd.read_csv(RESULTS_PATH, dtype=str, keep_default_na=False).iloc[-1]
-    return float(row["recall5"]), float(row["mrr"])
+    return float(row["recall5"]), float(row["mrr"]), float(row["context_all"])
 
 
 def main():
@@ -113,8 +113,8 @@ def main():
             failed.append(label)
             print(f"[{n}/{len(combos)}] FAILED  {label}\n" + "\n".join(done.stderr.splitlines()[-8:]))
             continue
-        r5, mrr = last_scores()
-        print(f"[{n}/{len(combos)}] recall@5 {r5:6.1%}  MRR {mrr:.3f}  ({time.perf_counter() - t0:.0f}s)  {label}")
+        r5, mrr, ctx = last_scores()
+        print(f"[{n}/{len(combos)}] recall@5 {r5:6.1%}  MRR {mrr:.3f}  context {ctx:6.1%}  ({time.perf_counter() - t0:.0f}s)  {label}")
 
     print(f"\n{len(combos) - len(failed)} of {len(combos)} run(s) logged to {RESULTS_PATH}")
     if failed:

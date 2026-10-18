@@ -29,7 +29,7 @@ import pandas as pd
 from journal_rag.config import LOGGED_KEYS, RESULTS_PATH
 
 CAT_PREFIX = "recall5_"
-METRICS = ["recall5", "mrr", "n_recall5", "capped_recall20", "capped_recall50", "answer_acc", "citations_ok"]
+METRICS = ["recall5", "mrr", "n_recall5", "capped_recall20", "capped_recall50", "context_all", "answer_acc", "citations_ok"]
 BOOTSTRAP_SAMPLES = 10_000
 BOOTSTRAP_SEED = 0
 CI = (2.5, 97.5)   # 95% interval
@@ -79,6 +79,9 @@ def main():
     older = int((df["questions_sha"] != sha).sum())
     df = df[df["questions_sha"] == sha]
     config_cols = LOGGED_KEYS + ["kinds"]
+    for c in config_cols:   # rows logged before a key was added have no such column
+        if c not in df.columns:
+            df[c] = ""
     df = df.drop_duplicates(config_cols, keep="last").copy()   # rows are appended in time order
 
     cats = [c for c in df.columns if c.startswith(CAT_PREFIX) and (df[c] != "").any()]
@@ -112,7 +115,7 @@ def main():
     out["n"] = df["n_recall5"].map(lambda x: "" if pd.isna(x) else f"{x:.0f}")
     for c in cats:
         out[c[len(CAT_PREFIX):]] = df[c].map(pct)
-    for col, name in (("capped_recall20", "cap@20"), ("capped_recall50", "cap@50"),
+    for col, name in (("capped_recall20", "cap@20"), ("capped_recall50", "cap@50"), ("context_all", "context"),
                       ("answer_acc", "answers"), ("citations_ok", "cites_ok")):
         if col in df.columns and df[col].notna().any():
             out[name] = df[col].map(pct)
