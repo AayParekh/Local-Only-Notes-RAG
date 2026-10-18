@@ -1,0 +1,233 @@
+# Notes search: engineering spec
+
+Local search over a personal notes archive. Answers questions like "how much weight can I squat?", returns the source notes, and optionally writes a short answer that cites them.
+
+Status markers: **[done]** built and run, **[code written]** code exists but not yet run on real questions, **[planned]** not built.
+
+## 1. Goal and scope
+
+**In scope**
+- Ingest `.md` notes; chunk; embed; dense search; BM25; hybrid fusion (RRF); `kind` filter; cross-encoder reranker (as an experiment); local LLM answer with citations.
+- Eval harness, sweep tool and comparison table; every configuration scored on the same questions.
+- Deterministic tools (`read_note`, `grep`, `extract_numbers`) and an optional agent loop.
+- A local-only web page.
+
+**Out of scope for now**
+- Dates, time filters, event calendars.
+- Attachments (images, PDFs, Word files). Revisit PDFs and Word files later; images stay out.
+- GraphRAG, fine-tuning, structured extraction, hosted anything.
+- A vector database. Dense search is a numpy matrix multiply over ~2,600 vectors, which is fast enough. If it is ever added: pass your own embeddings (its default embedder would replace the model being evaluated) and turn its telemetry off.
+
+**Constraints**
+- Everything runs on the laptop (MacBook Pro M2 Pro, 16 GB). No note text goes to any third party: no hosted LLM, no hosted embeddings, no cloud notebooks, no pasting notes into web tools or chats.
+- Models are downloaded once, then run with `HF_HUB_OFFLINE=1`.
+
+## 2. Privacy rules (apply to every step)
+
+- **Data lives outside the repo**, in a private folder (currently `~/Documents/journal-data/`; the folder name is arbitrary). It holds `raw/`, `processed/`, `cache/`, `eval/questions.csv`, `last_run.csv`, `answers_last.csv`. Verify that folder is not synced to iCloud.
+- **The repo holds code and scores only.** `eval/results.csv` has settings and metrics, no text, so it is safe to commit. Check `git status` before the first commit.
+- **Logs and printouts show IDs, counts and scores, never note text.** Use `--chars 0` when output may be pasted anywhere.
+- **Claude Code and the data folder.** Claude Code sends the files it reads to Anthropic. Keep the data folder outside any folder it is opened in, add `Read` deny rules for data paths in `.claude/settings.json` (see code.claude.com/docs/en/permissions), and run any script that touches real data yourself. Deny rules do not stop a script that opens files itself, and anything such a script prints to a session Claude Code runs goes to the API.
+- **The spec itself contains no note content**, so it is safe to share with Claude Code (`@SPEC.md`).
+- **HF warnings** ("unauthenticated requests") concern model-file downloads, not your text. Offline mode removes them.
+
+## 3. Data contract
+
+**Note** (one row per `.md` file) **[done]**
+
+| Field | Type | Notes |
+|---|---|---|
+| `note_id` | str | file path as printed by `sample_notes.py` (currently starts with `raw/`; see open items); stable key used in `questions.csv` |
+| `title` | str | first `# ` heading, else filename without extension |
+| `text` | str | raw text, UTF-8 |
+| `source` | str | absolute file path |
+| `kind` | str | `quotes` if the text contains `#readingHighlights` (case-insensitive), else `personal` |
+| `words` | int | whitespace word count |
+
+Unreadable or empty files go to `rejects.csv` with the error type only.
+
+**Chunk** (one row per piece of a note) **[done]**
+
+| Field | Notes |
+|---|---|
+| `chunk_id` | `{note_id}#{index}` |
+| `note_id`, `title`, `kind` | copied from the note |
+| `text` | the chunk; this is what the LLM sees |
+| `embed_text` | title + newline + text; this is what gets embedded and BM25-indexed |
+| `n_tokens` | token count of `embed_text` with the embedder's tokenizer |
+
+Known limitation: `kind` is per note. Commentary written inside a `#readingHighlights` note is hidden when searching `personal` only. A consistent marker on commentary (e.g. a prefix) would allow per-chunk labels later.
+
+## 4. Architecture
+
+```
+<data>/raw/*.md
+  -> ingest  -> processed/notes.parquet (+ rejects.csv)
+  -> chunk   -> processed/chunks_<tokens>_<overlap>_<header>.parquet
+  -> embed   -> cache/embeddings_<model>_<hash>.npy
+question
+  -> dense top N + BM25 top N (both masked by kind) -> RRF -> [rerank] -> top k chunks
+  -> LLM (labelled passages) -> answer -> citation check
+  -> [tools / agent loop]            (planned)
+  -> [local web page]                (planned)
+```
+
+**Repo layout (current)**
+```
+journal-rag/
+  config.yaml
+  pyproject.toml, uv.lock
+  eval/results.csv                  # one row per run, no text
+  src/journal_rag/
+    config.py ingest.py chunk.py embed.py check_embeddings.py
+    search.py generate.py
+    sample_notes.py prep_questions.py evaluate.py        # evaluate.py: code written, save it here
+    sweep.py compare.py                                  # code written
+    (planned) rerank.py tools.py agent.py server.py
+```
+The package and repo are still named `journal_rag` / `journal-rag`. Renaming is optional; do it in one commit if at all, since every import uses the package name.
+
+**Config keys** (`config.yaml`; every run logs the ones in bold)
+
+`data_dir`, `questions_file`, **`embed_model`**, `llm_model`, **`chunk_tokens`**, **`overlap_tokens`**, **`header_on`**, **`search_method`** (dense | bm25 | hybrid), **`bm25_stem`**, **`k_candidates`**, **`rrf_k`**, `k_final`. Planned: `rerank_on`, `include_kinds`, `agent_on`. Remove `date_filter_on` if still present. Add `rerank_on` and `k_final` to the logged keys when the reranker lands.
+
+## 5. Components
+
+**5.1 Ingest** (`ingest.py`) **[done]**
+- Reads `.md` files, skips `Attachments/`. Title rule above. Rejects unreadable or empty files.
+- Prints counts only: notes kept/rejected, words min/median/p90/max, notes ≤ 20 words, notes > 2,000 words, exact duplicate texts, notes per `kind`.
+- First full run: 561 notes, 0 rejected, 0 exact duplicates; median 365 words, p90 1,813, max 10,977; 48 notes over 2,000 words holding about 45% of all words; later 569 notes (472 personal, 97 quotes) after 8 were added.
+- Near-duplicates are not detected.
+
+**5.2 Chunk** (`chunk.py`) **[done]**
+- Token counts come from the embedding model's own tokenizer.
+- Split on blank lines; pieces over budget fall back to lines, then sentences, then raw token slices. Pieces are packed up to `chunk_tokens` minus the title's tokens, carrying the last pieces forward as overlap.
+- Title is added to `embed_text` only (capped at 100 characters). An assert checks every `embed_text` fits the model's 512-token limit.
+- Output file name encodes the settings. Result at 400/50/header on: 2,611 chunks (2,034 personal, 577 quotes); tokens min/median/max 11 / 350 / 402; most chunks from one note 43; top 10 notes hold 13% of chunks.
+- Observed risks: very short chunks (11 tokens) can match too easily; chunks made mostly of URLs, image embeds or table markup embed poorly.
+- Planned: a `--set key=value` option so chunk size can be changed for a run without editing the config; URL/image-link cleanup as an experiment.
+
+**5.3 Embed** (`embed.py`, `check_embeddings.py`) **[done]**
+- `sentence-transformers`, `device="mps"`, normalized float32 vectors, batch size 32. First model: `BAAI/bge-small-en-v1.5` (384 dimensions; 2,611 vectors embedded in ~17 s).
+- `PREFIXES` table holds the per-model query/document prefixes (bge: query prefix `Represent this sentence for searching relevant passages: `, none for documents). Models in the table: bge-small, bge-base, MiniLM-L6-v2. Nomic is not added yet (needs `search_document: ` / `search_query: `, `trust_remote_code=True`, and likely an extra package).
+- Cache file name includes a hash of the model name and all chunk text, so editing or adding notes forces a re-embed.
+- `check_embeddings.py` checks: one vector per chunk, no NaN, unit length, stored vectors match fresh re-embedding (alignment), and self-retrieval (a sentence from a chunk as the query). Run it after every re-chunk or model change. Alignment and structure are hard checks. Self-retrieval is a plumbing check only: it scored 55% at rank 1 and 72% in the top 5 on 99 chunks (short sentences 40%, long 69%), which says little about real questions. Do not tune against it.
+
+**5.4 Search** (`search.py`) **[done]**
+- Dense: normalized vectors, dot product, `kind` mask, top `k_candidates`.
+- BM25: `rank_bm25` over `embed_text`; lowercase alphanumeric tokens; optional Snowball stemming (`bm25_stem`) so "squat" matches "squats". No stopword removal yet, so common words in a question can pull in unrelated chunks.
+- Fusion: reciprocal rank fusion, score = sum of `1 / (rrf_k + rank)`, `rrf_k = 60`. RRF uses ranks only, since cosine and BM25 scores are not comparable.
+- `collapse=True` (default) keeps the best chunk per note, for scoring. `collapse=False` keeps every chunk, for generation, so a log-style note can contribute several chunks.
+- Observation on one question (a fact stored in a table): the answer chunk ranked 12th with dense, 2nd with BM25, 5th with hybrid. That is a lead, not a result; BM25 wins when question and note share words and may lose on paraphrases.
+
+**5.5 Rerank** (`rerank.py`) **[planned]**
+- `CrossEncoder("BAAI/bge-reranker-base")`: scores each (question, chunk) pair for the top `k_candidates`, keeps `k_final`. Truncate pairs to 512 tokens.
+- Tested as on/off on top of the best retrieval setup. It may interact with other settings (a reranker helps a weak retriever more than a strong one), which a one-knob-at-a-time search can miss.
+- Unchecked before building: download size and per-question latency on MPS.
+
+**5.6 Generate** (`generate.py`) **[done, prototype]**
+- Ollama, `qwen3.5:4b`, temperature 0.1, `num_ctx` 8192, thinking off by default (thinking mode ran over 5 minutes and spun up the fans; leave it off unless a specific experiment needs it).
+- Prompt: numbered passages; answer only from them; cite `[n]` followed by a short exact quote; reply `NOT FOUND` if the passages do not contain the answer.
+- Citation check in code: every cited label exists; each citation is followed by a quote; each quote appears in that passage. A reply with `NOT FOUND` and no citations passes. A pass means no obvious fabrication, not that the answer is right.
+- Observed failure modes (small sample): on one fact question, 3 passages answered correctly, 5 hedged, 8 said NOT FOUND, so more passages can hurt; wrong citation numbers; `NOT FOUND` appended to a long answer; broad "what did I do" questions answered partially and with items filed under the wrong heading.
+- `--k`, `--kinds`, `--think`, `--chunk-ids` (send specific chunks, for debugging) and `--chars 0` options exist. `diagnose.py` is out of date (it assumes one chunk per note) and can be deleted.
+
+**5.7 Evaluation** (`evaluate.py`, `sample_notes.py`, `prep_questions.py`) **[code written]**
+- **Question file** (`<data>/eval/questions.csv`): `id, question, category, answer_note_ids, expected_answer, split`. `answer_note_ids` uses `;` between several notes and is empty for unanswerable questions (then `expected_answer` is empty too).
+- **Categories** (4–6, by what the system must do; read from the spreadsheet by `prep_questions.py`, only `unanswerable` is reserved): `fact` (one value in one place), `pick` (pick the newest or biggest among several), `multi-note` (answer needs two or more notes), `list` (many items in one note), `opinion` (your own thoughts, in your wording), `unanswerable` (not in the notes; use near misses on topics you do write about, and grep to confirm).
+- **Size and writing:** at least 30 questions, roughly 2/3 `dev` and 1/3 `holdout`; at least 10% unanswerable; at least half paraphrased away from the note's wording. Write about half from random notes (`sample_notes.py` prints random notes to your own screen), not from notes you remember. Questions written after watching the system fail are not independent tests; the three early questions used while debugging belong in `dev` and will score better than fresh ones.
+- **Splits:** assigned randomly within each category by `prep_questions.py`, which also cleans and validates the file and writes `questions_clean.csv` (the original is never modified). Existing splits are never overwritten. Pin tuned questions to `dev` by hand first.
+- **Retrieval metrics** (note level, top 50 candidates): recall@5 and MRR, overall and per category. Unanswerable questions are skipped here.
+- **Answer stage** (`--answers`, slow, ~20 s per question): counts a reply correct if `expected_answer` appears and it is not NOT FOUND; for unanswerable questions, if it says NOT FOUND. This is an upper bound (a hedged reply that mentions the string still counts; a long reply with a trailing NOT FOUND counts on unanswerable questions). Read `answers_last.csv` yourself. Consider requiring that an unanswerable reply is essentially just NOT FOUND.
+- **Overrides and logging:** `--set key=value` overrides config for one run. Each run appends a row to `eval/results.csv` with the logged config keys, `kinds`, git commit, split, scores, per-category recall, and a hash of the question file (add the hash column before the first real run). Per-question ranks go to `<data>/last_run.csv`.
+- **Holdout** needs `--confirm-holdout`. Run it once, at the end.
+- `evaluate` does not re-chunk or download models. Changing chunk size means re-running `chunk.py` first; a new embedding model needs a download (offline mode off) and a `PREFIXES` entry.
+
+**5.8 Sweep and compare** (`sweep.py`, `compare.py`) **[code written]**
+- `sweep.py KEY=v1,v2 KEY=v1,v2 ...` runs the cross product, one `evaluate` call per combination, offline by default (`--online` once per new model, `--dry-run` to count runs). Sweep retrieval only; run `--answers` on the top two or three configurations.
+- `compare.py` prints one row per distinct configuration (latest run, latest question file), sorted by recall@5, with per-category recall and a `tie_w_best` flag from a paired bootstrap against the best configuration (95% interval of the per-question recall@5 difference includes 0 = tie; needs `eval/per_question/<run_id>.csv`, which `evaluate` writes for every run).
+- Commit code before a batch of runs: the log stores the commit hash but not uncommitted edits.
+- Sweeps invite overfitting. Sweep within one stage, lock the winner, and treat the top row as a candidate, not a finding.
+
+**5.9 Tools and agentic phase** **[planned]**
+- **Deterministic tools** (`tools.py`), plain code with no model:
+  - `search(query, kinds)`: the existing retrieval.
+  - `read_note(note_id)`: whole note in original order. Targets `list` questions.
+  - `grep(term, kinds)`: exact keyword scan over all notes, returning note IDs and matching lines. Targets `pick` questions.
+  - `extract_numbers(term)`: numbers and dates near a keyword, as a list. Principle: code does the exact work (maximum of several values), the model does the reading.
+- **Phase A, fixed pipelines (no model decisions):** for `pick`-style questions run `grep` + `extract_numbers` and give the model a short list; for `list`-style questions send the top note's chunks in order. Test against the plain pipeline per category.
+- **Phase B, agent loop:** Ollama tool calling lets the model choose tools and search again. Built as a knob (`agent_on`) scored by the same harness; cap steps (e.g. 4); log tool names and arguments only; fall back to the fixed pipeline on a bad tool call or a loop. Add a few dev questions that need tools. Small models can be unreliable at tool calling and runs will vary more, so with ~20 questions only a large difference means anything. Keep it only if it helps `list` or `pick` without hurting the rest.
+- **Router** (choose search method or index by question type with an LLM): optional, and only if per-category results show clearly different winners. Otherwise skip it.
+
+**5.10 Local web page** (`server.py`) **[planned, optional, last]**
+- A small Python server bound to `127.0.0.1` only (never `0.0.0.0`) and one HTML page with a text box, the answer, the citation-check status, and the passages with title and `kind`. Calls the same `answer_question` as the CLI.
+- No external scripts, fonts, CDNs or analytics. Verify it works with wifi off. Do not build or host it with a hosted tool.
+- Load models once at startup. Do not store questions by default.
+
+## 6. Success criteria
+
+| Milestone | Pass condition |
+|---|---|
+| Go/no-go | Baseline recall@5 about 70% or higher on `dev`. Below about 50%, fix chunking or the embedding model before adding anything. (My rules of thumb, not standards.) |
+| Experiments | Each run reports recall@5 and MRR overall and per category on the same questions. A configuration whose paired-bootstrap interval against the best includes 0 (`tie_w_best`) is a tie; keep the simpler option. |
+| Answers | Citations pass the code check; unanswerable questions get NOT FOUND, not an invented answer; auto-scores are cross-checked by reading answers. |
+| Agentic | Better than the fixed pipeline on `list`/`pick` without hurting other categories; otherwise drop it. |
+| Final | Holdout run once on the final one or two configurations; results table and failure analysis written up. |
+
+## 7. Experiment protocol
+
+- **Baseline:** bge-small, 400/50 tokens, title header on, hybrid, stemming on, all kinds, no reranker.
+- **Order, locking each winner before the next:** (1) chunk size 150 vs 400; (2) embedding model: bge-small, bge-base, nomic, MiniLM (MiniLM's ~256-token limit needs ~200-token chunks, so it gets its own config); (3) search method and stemming; (4) `kind`: all vs `personal` only; (5) reranker on/off; (6) generation: `k_final`, passage order, URL cleanup, prompt; (7) tools, then agent.
+- Run `check_embeddings.py` after each re-embed. Change one knob per run, except grids within a stage.
+- Question tuning rule: do not edit questions after seeing scores, and do not look at the holdout until the end.
+
+## 8. Execution steps
+
+| # | Step | Status |
+|---|---|---|
+| 0 | Setup: uv project, Ollama + `qwen3.5:4b`, sentence-transformers, offline check | done |
+| 1 | Ingest + stats | done |
+| 2 | Chunk + stats | done |
+| 3 | Embed + embedding checks | done |
+| 4 | Search: dense, BM25, hybrid, `kind` filter | done |
+| 5 | Generate with citation check (prototype) | done |
+| 6 | Write questions; save `evaluate.py`; add question-file hash | in progress |
+| 7 | Baseline run, go/no-go | next |
+| 8 | Experiments via `sweep.py` / `compare.py` | planned |
+| 9 | Reranker | planned |
+| 10 | Generation fixes (broad questions, passage order, URL cleanup, stricter NOT FOUND scoring) | planned |
+| 11 | Tools, phase A | planned |
+| 12 | Agent loop, phase B | planned |
+| 13 | Holdout run, write-up, README with a small synthetic notes set | planned |
+| 14 | Local web page | optional |
+
+No hour estimates: v1's were guesses and the actual path has changed.
+
+## 9. Risks and gotchas
+
+- **Silent truncation.** Mitigated by the token assert in `chunk.py` and the `max_seq_length` print in `embed.py`.
+- **Eval contamination.** Early questions were tuned against; use the holdout and keep tuned questions in `dev`.
+- **Tiny eval set.** ~20 dev questions cannot detect small differences; per-category rows rest on a handful of questions.
+- **Hybrid choice was made by looking at one question.** Re-confirm it with the eval.
+- **Quotes crowd results.** In one hybrid run, 5 of 12 slots went to book highlights. `personal`-only fixes this but hides commentary inside tagged notes.
+- **Short and junk chunks.** Tiny chunks and URL/table-heavy chunks embed poorly.
+- **Small-model limits.** More passages can lower answer quality; citation labels can be wrong; comparing several values is unreliable.
+- **Slow thinking mode.** Off by default.
+- **MPS quirks.** Set `PYTORCH_ENABLE_MPS_FALLBACK=1` on errors.
+- **Memory.** The 4B model needs roughly 3–4 GB; avoid running heavy jobs alongside embedding or generation.
+- **Privacy in logs and tools.** IDs, counts and scores only; see section 2.
+
+## 10. Open items
+
+1. **`note_id` has a `raw/` prefix** (e.g. `raw/<name>.md`), which suggests `raw_dir` is one level above where the code was meant to point. Harmless, but decide before writing more questions: if you change it, re-run ingest and chunk and fix the IDs already in `questions.csv`.
+2. **Housekeeping.** Delete or rename `zz_search.py` (and `diagnose.py`); save `evaluate.py` into `src/journal_rag/`; add the question-file hash to the log; optionally rename the package.
+3. **Quote handling.** Decide whether to add a marker on your own commentary inside `#readingHighlights` notes.
+4. **Attachments.** Decide later whether PDFs and Word files are worth indexing.
+
+## 11. Deliverables
+
+- CLI: `python -m journal_rag.search "question"` and `python -m journal_rag.generate "question"`.
+- `eval/results.csv` with every run, plus the `compare.py` table.
+- A short write-up: results table, what helped, what did not, failure analysis by category.
+- A README with a small synthetic notes set so someone else can run it (no real notes).
+- Optional: the local web page.

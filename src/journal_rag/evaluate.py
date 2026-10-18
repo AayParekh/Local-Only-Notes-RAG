@@ -16,7 +16,8 @@ An `all` question with more than 5 gold notes cannot reach 100% recall@5, so it 
 recall@5 averages and reported at recall@20 and recall@50 instead.
 
 Privacy: prints ids, counts and scores only. last_run.csv (ids and ranks) and answers_last.csv (the
-model's replies) go to the private data folder; eval/results.csv has settings and metrics, no text.
+model's replies) go to the private data folder; eval/results.csv and eval/per_question/<run_id>.csv have
+settings, ids and scores, no text. compare.py pairs the per-question files to test differences.
 """
 import argparse
 from collections import defaultdict
@@ -26,7 +27,13 @@ import sys
 import pandas as pd
 import yaml
 
-from journal_rag.config import git_commit, load_config, LOGGED_KEYS, RESULTS_PATH
+from journal_rag.config import (
+    git_commit,
+    load_config,
+    LOGGED_KEYS,
+    PER_QUESTION_DIR,
+    RESULTS_PATH,
+)
 from journal_rag.embed import load_index
 from journal_rag.generate import answer_question
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
@@ -189,7 +196,9 @@ def main():
             print(f"  {r['id']:<8}{r['category']:<13}{r['need']:<5}{r['n_gold']:>3}  {r['gold_ranks']:<22}"
                   f"{r[f'recall{K_HEADLINE}']:5.2f}{r['mrr']:7.3f}")
 
-    row = dict(timestamp=pd.Timestamp.now().isoformat(timespec="seconds"), commit=git_commit(),
+    now = pd.Timestamp.now()
+    run_id = now.strftime("%Y%m%dT%H%M%S")   # names this run's per-question file; sweeps run one at a time
+    row = dict(timestamp=now.isoformat(timespec="seconds"), run_id=run_id, commit=git_commit(),
                split=args.split, kinds="+".join(args.kinds) if args.kinds else "all",
                **{k: cfg[k] for k in LOGGED_KEYS}, questions_sha=q_hash, n_questions=len(q),
                n_retrieval=len(ret), **{f"recall{K_HEADLINE}": ret.loc[normal, f"recall{K_HEADLINE}"].mean()},
@@ -214,8 +223,15 @@ def main():
         row.update(answer_acc=ans["correct"].mean(), citations_ok=ans["citations_ok"].mean(), n_answers=len(ans),
                    **{f"answer_acc_{c}": v for c, v in acc.items()})
 
+    # KB:PRIVACY ids and numbers only, so this file is safe to commit. `counted` = in the recall@5 average (see ceiling rule above).
+    per_q = ret[["id", "category", f"recall{K_HEADLINE}", "mrr"]].assign(counted=normal)
+    if args.answers:
+        per_q = per_q.merge(ans[["id", "correct"]], on="id", how="outer")   # answers also cover unanswerable questions
+    PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)
+    per_q.to_csv(PER_QUESTION_DIR / f"{run_id}.csv", index=False)
     append_result(row)
-    print(f"\nlogged to {RESULTS_PATH}; per-question ranks in {cfg['data_root'].name}/last_run.csv")
+    print(f"\nlogged to {RESULTS_PATH}; per-question scores in {PER_QUESTION_DIR / (run_id + '.csv')}; "
+          f"ranks in {cfg['data_root'].name}/last_run.csv")
 
 
 if __name__ == "__main__":

@@ -8,25 +8,56 @@ same questions. A configuration is the logged config keys plus `kinds`; its late
 Only the settings that differ between rows are printed. Percentages are recall@5 (MRR as a plain number).
 Columns after `mrr` are recall@5 per category; `cap@20`/`cap@50` are recall for the `all` questions with more
 than 5 gold notes, which recall@5 leaves out (see evaluate.py).
-`tie_w_best` is yes for every configuration within 10 points of the best recall@5. With about 20 questions
-those gaps are noise: keep the simpler option and treat the top row as a candidate, not a finding.
+
+Ties are tested, not eyeballed. Every configuration was scored on the same questions, so each is compared with
+the best one question by question (eval/per_question/<run_id>.csv): `diff` is best minus this configuration in
+points of recall@5, and `ci95` is the 95% interval of that difference from a paired bootstrap (questions resampled
+with replacement, 10,000 times, fixed seed). `tie_w_best` is yes when the interval includes 0, no when it does not, and
+`?` when a run has no per-question file (re-run it). With a dozen configurations, a few "no" rows can be luck, and
+the best row is picked from the same data, so treat it as a candidate, not a finding. The test covers which
+questions were drawn, not whether they represent your future questions; that is what the holdout is for.
 
 Prints settings and scores only (no note text).
 """
 import argparse
+from pathlib import Path
 import sys
 
+import numpy as np
 import pandas as pd
 
 from journal_rag.config import LOGGED_KEYS, RESULTS_PATH
 
-TIE_POINTS = 0.10   # spec §6: gaps under about 10 points on ~20 questions are ties
 CAT_PREFIX = "recall5_"
 METRICS = ["recall5", "mrr", "n_recall5", "capped_recall20", "capped_recall50", "answer_acc", "citations_ok"]
+BOOTSTRAP_SAMPLES = 10_000
+BOOTSTRAP_SEED = 0
+CI = (2.5, 97.5)   # 95% interval
 
 
 def pct(x):
     return "" if pd.isna(x) else f"{100 * x:.1f}"
+
+
+def load_scores(results_dir, run_id):
+    """Per-question recall@5 of one run as a Series indexed by question id, or None if the file is missing."""
+    path = results_dir / "per_question" / f"{run_id}.csv"
+    if not run_id or not path.exists():
+        return None
+    s = pd.read_csv(path, dtype=str, keep_default_na=False)
+    s = s[s["counted"] == "True"]
+    return pd.to_numeric(s.set_index("id")["recall5"])
+
+
+def paired_bootstrap(best, other):
+    """(mean difference, low, high) of best - other over the shared questions, or None with under 2 of them."""
+    common = best.index.intersection(other.index)
+    if len(common) < 2:
+        return None
+    d = (best[common] - other[common]).to_numpy()
+    idx = np.random.default_rng(BOOTSTRAP_SEED).integers(0, len(d), (BOOTSTRAP_SAMPLES, len(d)))   # same draws for every pair
+    lo, hi = np.percentile(d[idx].mean(axis=1), CI)
+    return d.mean(), lo, hi
 
 
 def main():
@@ -54,7 +85,25 @@ def main():
     num = [c for c in METRICS + cats if c in df.columns]
     df[num] = df[num].apply(pd.to_numeric, errors="coerce")
     df = df.sort_values("recall5", ascending=False, kind="stable")
-    df["tie_w_best"] = (df["recall5"] >= df["recall5"].max() - TIE_POINTS).map({True: "yes", False: ""})
+
+    # paired bootstrap of every configuration against the best one
+    results_dir = Path(args.results).parent
+    run_ids = df["run_id"] if "run_id" in df.columns else pd.Series("", index=df.index)
+    scores = {i: load_scores(results_dir, rid) for i, rid in run_ids.items()}
+    best_i = df.index[0]
+    diff, ci, tie = {}, {}, {}
+    for i in df.index:
+        if i == best_i:
+            tie[i] = "best"
+            continue
+        res = paired_bootstrap(scores[best_i], scores[i]) if scores[best_i] is not None and scores[i] is not None else None
+        if res is None:
+            diff[i] = ci[i] = None
+            tie[i] = "?"
+        else:
+            mean, lo, hi = res
+            diff[i], ci[i] = f"{100 * mean:.1f}", f"{100 * lo:.1f} to {100 * hi:.1f}"
+            tie[i] = "yes" if lo <= 0 <= hi else "no"
 
     varying = [c for c in config_cols if df[c].nunique() > 1]
     out = df[varying].copy()
@@ -67,7 +116,9 @@ def main():
                       ("answer_acc", "answers"), ("citations_ok", "cites_ok")):
         if col in df.columns and df[col].notna().any():
             out[name] = df[col].map(pct)
-    out["tie_w_best"] = df["tie_w_best"]
+    out["diff"] = pd.Series(diff).reindex(df.index).fillna("")
+    out["ci95"] = pd.Series(ci).reindex(df.index).fillna("")
+    out["tie_w_best"] = pd.Series(tie)
     out.insert(0, "commit", df["commit"])
 
     print(f"{len(df)} configuration(s), split {args.split}, question file sha256 {sha}"

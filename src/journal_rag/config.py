@@ -15,14 +15,18 @@ import yaml
 LOGGED_KEYS = ["embed_model", "chunk_tokens", "overlap_tokens", "header_on", "search_method",
                "bm25_stem", "k_candidates", "rrf_k"]
 RESULTS_PATH = Path("eval/results.csv")   # relative to the repo root, like config.yaml
+# KB:SPEC (§5.7) one file per run (ids and scores only, no text); compare.py pairs them by question to test differences.
+PER_QUESTION_DIR = RESULTS_PATH.parent / "per_question"
 
 
 def git_commit():
     # KB:GOTCHA the log stores the commit hash, not uncommitted edits; "+dirty" flags tracked files that differ from it.
+    # results.csv is excluded: every run appends to it, so it would mark the rest of a sweep dirty.
     def git(*args):
         return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
     commit = git("rev-parse", "--short", "HEAD") or "none"
-    return commit + ("+dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
+    changed = git("status", "--porcelain", "--untracked-files=no", "--", ".", f":(exclude){RESULTS_PATH}")
+    return commit + ("+dirty" if changed else "")
 
 
 # KB:GOTCHA the default path is relative to the cwd, so every script must be run from the repo root.
