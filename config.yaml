@@ -7,7 +7,7 @@ embed_model: "BAAI/bge-small-en-v1.5"
 llm_model: "qwen3.5:4b"
 
 # chunking
-chunk_tokens: 400
+chunk_tokens: 150
 overlap_tokens: 50
 header_on: true
 
