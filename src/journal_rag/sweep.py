@@ -25,6 +25,7 @@ import sys
 import time
 
 import pandas as pd
+import yaml
 
 from journal_rag.config import git_commit, load_config, RERANK_MODEL, RESULTS_PATH
 

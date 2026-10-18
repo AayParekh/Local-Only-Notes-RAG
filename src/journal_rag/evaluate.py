@@ -25,7 +25,6 @@ model's replies) go to the private data folder; eval/results.csv and eval/per_qu
 settings, ids and scores, no text. compare.py pairs the per-question files to test differences.
 """
 import argparse
-from collections import defaultdict
 import hashlib
 import sys
 
