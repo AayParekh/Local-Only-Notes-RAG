@@ -4,6 +4,7 @@
     uv run python -m journal_rag.review_answers summary             # counts: your verdicts vs the automatic score
     uv run python -m journal_rag.review_answers rescore             # how candidate scoring rules agree with your verdicts
     uv run python -m journal_rag.review_answers init --run 20261017T222108
+    uv run python -m journal_rag.review_answers init --carry-from 20261017T222108   # reuse verdicts for unchanged replies
 
 The sheet is <data>/eval/reviews/<run_id>.csv, one row per question, with the question, the reference
 answer and the model's reply next to each other so you can judge in a spreadsheet. Fill in:
@@ -12,6 +13,8 @@ answer and the model's reply next to each other so you can judge in a spreadshee
     failure   when verdict is not y: not_found | wrong | incomplete | wrong_citation | other
     note      anything else (never printed here)
 `init` never overwrites your entries: re-running it only adds rows for questions that are missing.
+`--carry-from RUN_ID` copies verdict, failure and note from that run's sheet into rows that have no verdict yet,
+but only where the reply text is identical, so you only review replies that changed.
 
 The automatic score needs every key phrase to appear, so it marks correct but reworded replies wrong.
 `summary` shows how often it disagrees with you, which tells you how much to trust it.
@@ -60,6 +63,19 @@ def build_sheet(answers, questions):
     for c in FILL:
         sheet[c] = ""
     return sheet
+
+
+def carry_over(sheet, old):
+    """Fill blank verdict/failure/note from an earlier sheet where the reply text is identical. Returns the ids filled."""
+    sheet = sheet.reset_index(drop=True)
+    m = sheet[["id", "answer"]].merge(old[["id", "answer", *FILL]].rename(columns={"answer": "answer_old"}),
+                                      on="id", how="left")
+    ok = (sheet["verdict"].str.strip().eq("").to_numpy()
+          & m["verdict"].fillna("").str.strip().ne("").to_numpy()
+          & m["answer"].fillna("").str.strip().eq(m["answer_old"].fillna("").str.strip()).to_numpy())
+    for c in FILL:
+        sheet.loc[ok, c] = m.loc[ok, c].to_numpy()
+    return sheet, sheet.loc[ok, "id"].tolist()
 
 
 def merge_new(existing, sheet):
@@ -167,6 +183,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", choices=["init", "summary", "rescore"])
     ap.add_argument("--run", help="run_id (default: the latest run that has answers)")
+    ap.add_argument("--carry-from", metavar="RUN_ID", help="init: reuse verdicts from this run's sheet where the reply is unchanged")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -204,6 +221,14 @@ def main():
         if "key_phrases" in questions.columns:   # reference column, not something you edit: refresh it on old sheets too
             sheet["key_phrases"] = sheet["id"].map(questions.set_index("id")["key_phrases"])
         print(f"kept your {len(existing)} existing rows, added {new}")
+    if args.carry_from:
+        old_path = path.with_name(f"{args.carry_from}_reviewed.csv")
+        if not old_path.exists():
+            sys.exit(f"{old_path.name} not found next to the new sheet.")
+        sheet, carried = carry_over(sheet, pd.read_csv(old_path, dtype=str, keep_default_na=False))
+        todo = sheet.loc[sheet["verdict"].str.strip().eq(""), "id"].tolist()
+        print(f"carried {len(carried)} verdicts from run {args.carry_from} (reply text identical)")
+        print(f"{len(todo)} rows still need your verdict: {', '.join(todo) or 'none'}")
     sheet.to_csv(path, index=False)
     print(f"review sheet for run {run_id}: {path}  ({len(sheet)} questions)")
 
