@@ -32,6 +32,8 @@ from journal_rag.config import git_commit, load_config, RERANK_MODEL, RESULTS_PA
 KINDS = "kinds"   # not a config key: evaluate takes it as --kinds, so it can be swept like one
 
 
+# Turns the KEY=v1,v2 arguments into {key: [values]}. Values stay strings (they go back out as --set key=value).
+# Exits on a key that is not in config.yaml, a key given twice, or an empty value list.
 def parse_grid(items, cfg):
     grid = {}
     for item in items:
@@ -47,6 +49,7 @@ def parse_grid(items, cfg):
     return grid
 
 
+# Fails before any run starts if an embed_model has no PREFIXES entry, so a typo cannot waste half a sweep.
 def check_prefixes(models):
     from journal_rag.embed import PREFIXES  # lazy: importing embed pulls in torch
     missing = [m for m in models if m not in PREFIXES]
@@ -54,11 +57,14 @@ def check_prefixes(models):
         sys.exit(f"no PREFIXES entry in embed.py for: {', '.join(missing)} (query/document prefixes), add it first.")
 
 
+# True if the model's config.json is already in the local Hugging Face cache, i.e. running it needs no download.
 def model_cached(name):
     from huggingface_hub import try_to_load_from_cache
     return isinstance(try_to_load_from_cache(name, "config.json"), str)
 
 
+# Builds the evaluate command for one combination: always the dev split, `kinds` as --kinds (omitted for "all"),
+# every other key as --set key=value. Never passes --answers or touches the holdout.
 def evaluate_cmd(combo):
     cmd = [sys.executable, "-m", "journal_rag.evaluate", "--split", "dev"]
     for key, value in combo.items():
@@ -70,6 +76,8 @@ def evaluate_cmd(combo):
     return cmd
 
 
+# Reads recall@5, MRR and context recall from the row evaluate just appended to results.csv. Returns three floats.
+# KB:GOTCHA takes the last row, so it assumes nothing else appends to results.csv while a sweep runs.
 def last_scores():
     row = pd.read_csv(RESULTS_PATH, dtype=str, keep_default_na=False).iloc[-1]
     return float(row["recall5"]), float(row["mrr"]), float(row["context_all"])
@@ -84,7 +92,7 @@ def main():
     cfg = load_config()
     grid = parse_grid(args.grid, cfg)
     check_prefixes(grid.get("embed_model", [cfg["embed_model"]]))
-    combos = [dict(zip(grid, vals)) for vals in product(*grid.values())]
+    combos = [dict(zip(grid, vals)) for vals in product(*grid.values())]   # cross product: one dict per run
     print(f"{len(combos)} run(s): " + " x ".join(f"{k} ({len(v)})" for k, v in grid.items()))
     if args.dry_run:
         seen = set()
@@ -102,6 +110,8 @@ def main():
     for n, combo in enumerate(combos, 1):
         label = ", ".join(f"{k}={v}" for k, v in combo.items())
         # KB:DECISION (§5.8) a model missing from the HF cache runs online (first run only; the download caches it), else offline.
+        # yaml.safe_load reads "true" from the command line the same way config.yaml would; the reranker only needs
+        # to be in the cache when this combination actually uses it.
         reranking = yaml.safe_load(str(combo.get("rerank_on", cfg["rerank_on"]))) is True
         online = not all(model_cached(m) for m in [combo.get("embed_model", cfg["embed_model"])]
                          + ([RERANK_MODEL] if reranking else []))
@@ -111,6 +121,7 @@ def main():
         label += "  [online: downloading model]" if online else ""
         t0 = time.perf_counter()
         # KB:PRIVACY evaluate prints ids, counts and scores only; its output is still hidden unless the run fails.
+        # One evaluate process per combination. A failed run is recorded and skipped, the sweep goes on and exits 1 at the end.
         done = subprocess.run(evaluate_cmd(combo), env=env, capture_output=True, text=True)
         if done.returncode:
             failed.append(label)

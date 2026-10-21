@@ -37,7 +37,8 @@ uv run python -m journal_rag.prep_questions    # clean + validate + split questi
 uv run python -m journal_rag.evaluate          # dev split, retrieval + context recall, logs a row to eval/results.csv
 uv run python -m journal_rag.evaluate --set k_final=12 --kinds personal
 uv run python -m journal_rag.sweep search_method=dense,hybrid k_final=5,8
-uv run python -m journal_rag.compare           # one row per configuration, ties tested by paired bootstrap
+uv run python -m journal_rag.compare           # one row per configuration, ties tested by paired bootstrap (on recall@5)
+uv run python -m journal_rag.compare_context   # re-ranker runs vs their no-rerank baselines, on context recall
 caffeinate -i uv run python -m journal_rag.evaluate --answers    # slow (~17 min); needs Ollama and free memory
 uv run python -m journal_rag.review_answers init | summary | rescore
 uv run python -m journal_rag.evaluate --split holdout --confirm-holdout   # once, at the very end
@@ -66,7 +67,8 @@ Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DEC
 | `generate.py` | local LLM answer with a citation check |
 | `prep_questions.py` | cleans and validates the question file, assigns dev/holdout |
 | `evaluate.py` | retrieval metrics, context recall, answer scoring, run logging |
-| `sweep.py`, `compare.py` | run a grid of settings; compare configurations with a significance test |
+| `sweep.py`, `compare.py` | run a grid of settings; rank configurations by recall@5 with a significance test |
+| `compare_context.py` | does re-ranking help context recall? each reranked run against its matching baseline |
 | `review_answers.py` | your own verdicts on model replies, and how the automatic scorer compares |
 | `textnorm.py` | text matching rules shared by the scorer and the validator |
 

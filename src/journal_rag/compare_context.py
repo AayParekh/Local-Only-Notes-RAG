@@ -14,6 +14,8 @@ flipped from missing to complete or back; their ids are listed below the table. 
 interval includes 0: with a few dozen questions that is the usual outcome for a difference of one to three questions,
 so it says "cannot tell", not "no effect".
 
+For ranking configurations by recall@5 (embedders, search methods, chunk sizes), use compare.py instead.
+
 Prints settings, scores and question ids only (no note text).
 """
 import argparse
@@ -25,12 +27,17 @@ import pandas as pd
 from journal_rag.compare import paired_bootstrap
 from journal_rag.config import LOGGED_KEYS, OLD_ROW_DEFAULTS, RESULTS_PATH
 
+# A configuration is the logged keys plus `kinds`, as in compare.py.
 CONFIG_COLS = LOGGED_KEYS + ["kinds"]
-PAIR_KEYS = [c for c in CONFIG_COLS if c not in ("rerank_on", "k_candidates")]
+# KB:DECISION a reranked run and its baseline must agree on every setting except rerank_on and k_candidates. Without a
+# reranker k_candidates only sets how long the dense list is (k_final is at most as big), so one baseline serves every pool size.
+PAIR_KEYS =[c for c in CONFIG_COLS if c not in ("rerank_on", "k_candidates")]
 
 
 def load_ctx(results_dir, run_id):
-    """Per-question ctx_all of one run as a Series indexed by question id, or None if the file is missing."""
+    """Per-question ctx_all of one run as a Series indexed by question id, or None if the file is missing.
+    ctx_all is 1 if every expected phrase is in the top k_final chunks, else 0; unanswerable questions and questions
+    without phrases have none and are dropped."""
     path = results_dir / "per_question" / f"{run_id}.csv"
     if not run_id or not path.exists():
         return None
@@ -82,17 +89,20 @@ def main():
         if sr is None or sb is None:
             print(f"missing per-question file for k_candidates={r['k_candidates']}, k_final={r['k_final']}: re-run it.")
             continue
-        common = sr.index.intersection(sb.index)
-        res = paired_bootstrap(sr[common], sb[common])
+        common = sr.index.intersection(sb.index)   # only questions both runs scored are compared
+        res = paired_bootstrap(sr[common], sb[common])   # reranked minus baseline: positive means the reranker helped
         if res is None:
             continue
         mean, lo, hi = res
+        # gained = missing in the baseline, complete when reranked; lost = the reverse
         gained = sorted(common[(sr[common] > sb[common]).to_numpy()])
         lost = sorted(common[(sr[common] < sb[common]).to_numpy()])
         rows.append(dict(k_candidates=r["k_candidates"], k_final=r["k_final"], base_k_cand=b["k_candidates"],
                          n=len(common), base=f"{100 * sb[common].mean():.1f}", reranked=f"{100 * sr[common].mean():.1f}",
                          diff=f"{100 * mean:+.1f}", ci95=f"{100 * lo:.1f} to {100 * hi:.1f}",
                          gained=len(gained), lost=len(lost),
+                         # KB:LIMIT "tie" = the interval includes 0, so a bound of exactly 0.0 counts as a tie; with ~42 questions
+                         # that means "cannot tell", not "no effect".
                          verdict="tie" if lo <= 0 <= hi else ("reranker better" if mean > 0 else "reranker worse")))
         flips.append((r["k_candidates"], r["k_final"], gained, lost))
 

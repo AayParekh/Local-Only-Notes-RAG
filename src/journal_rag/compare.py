@@ -17,6 +17,9 @@ with replacement, 10,000 times, fixed seed). `tie_w_best` is yes when the interv
 the best row is picked from the same data, so treat it as a candidate, not a finding. The test covers which
 questions were drawn, not whether they represent your future questions; that is what the holdout is for.
 
+The ranking and the bootstrap use recall@5 only. To ask whether re-ranking helps the context the model sees, use
+compare_context.py instead: it tests context recall against each run's own no-rerank baseline.
+
 Prints settings and scores only (no note text).
 """
 import argparse
@@ -35,6 +38,7 @@ BOOTSTRAP_SEED = 0
 CI = (2.5, 97.5)   # 95% interval
 
 
+# A fraction as a percentage with one decimal, or "" when missing (an empty cell in the table).
 def pct(x):
     return "" if pd.isna(x) else f"{100 * x:.1f}"
 
@@ -84,11 +88,15 @@ def main():
             df[c] = ""
         if c in OLD_ROW_DEFAULTS:
             df.loc[df[c] == "", c] = OLD_ROW_DEFAULTS[c]
+    # KB:DECISION one row per configuration: the latest run wins, so re-running a configuration replaces its old row in
+    # this table (results.csv keeps both).
     df = df.drop_duplicates(config_cols, keep="last").copy()   # rows are appended in time order
 
-    cats = [c for c in df.columns if c.startswith(CAT_PREFIX) and (df[c] != "").any()]
+    cats = [c for c in df.columns if c.startswith(CAT_PREFIX) and (df[c] != "").any()]   # per-category recall columns that have data
     num = [c for c in METRICS + cats if c in df.columns]
     df[num] = df[num].apply(pd.to_numeric, errors="coerce")
+    # KB:GOTCHA sorted by recall@5, and the row at the top is the reference for the tie test below, so tie_w_best is
+    # about recall@5 only, even though the context column is shown.
     df = df.sort_values("recall5", ascending=False, kind="stable")
 
     # paired bootstrap of every configuration against the best one
@@ -110,7 +118,7 @@ def main():
             diff[i], ci[i] = f"{100 * mean:.1f}", f"{100 * lo:.1f} to {100 * hi:.1f}"
             tie[i] = "yes" if lo <= 0 <= hi else "no"
 
-    varying = [c for c in config_cols if df[c].nunique() > 1]
+    varying = [c for c in config_cols if df[c].nunique() > 1]   # only settings that differ get a column; the rest print once above the table
     out = df[varying].copy()
     out["recall5"] = df["recall5"].map(pct)
     out["mrr"] = df["mrr"].map(lambda x: "" if pd.isna(x) else f"{x:.3f}")
