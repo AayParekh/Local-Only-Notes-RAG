@@ -16,13 +16,14 @@ _stemmer = snowballstemmer.stemmer("english")
 # KB:GOTCHA keyed by id(chunks): valid only while the same DataFrame object lives; evaluate/sweep must reuse one `chunks`.
 _bm25_cache = {}
 
-# Lowercases the text and pulls out the separate words, optionally stemming them. Returns a list of words.
+# This is for BM25. Lowercases the text and pulls out the separate words, optionally stemming them. Returns a list of words.
 def tokenize(text, stem):
     words = TOKEN.findall(text.lower())
     return _stemmer.stemWords(words) if stem else words
     # if stemp = True, then stem the words (squats -> squat).
 
-# Build the keyword index once from each chunk's embed_text, and cache it. Return the BM25 object for the chunks.
+# Build the keyword index (the entire dictionary from my notes) once from each chunk's embed_text, and cache it. 
+# Return the BM25 object for the chunks.
 def get_bm25(chunks, stem):
     key = (id(chunks), stem)
     if key not in _bm25_cache:
@@ -71,7 +72,7 @@ def search(question, cfg, model, chunks, vecs, top_k=5, kinds=None,
     if method == "dense":
         ranked = [(i, float(dense[i])) for i in top_ids(dense, n)]
     elif method == "bm25":
-        ranked = [(i, float(bm25[i])) for i in top_ids(bm25, n, positive_only=True)]
+        ranked = [(i, float(bm25[i])) for i in top_ids(bm25, n, positive_only=True)] # A score of 0 means "no keyword overlap"
     else:
         ranked = rrf([top_ids(dense, n), top_ids(bm25, n, positive_only=True)], cfg["rrf_k"])
     if cfg.get("rerank_on"):

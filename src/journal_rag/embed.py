@@ -38,7 +38,7 @@ def cache_key(model_name, texts):
         h.update(b"\0")
     return h.hexdigest()[:12]
 
-# Prepend the model-specific prefix to each text, then embed them in batches. Returns a 2D array of vectors.
+# Prepend the model-specific prefix to each document text, then embed them in batches. Returns a 2D array of vectors.
 def embed_documents(model, model_name, texts, batch_size=32): # 32 chunks at a time, to avoid running out of GPU memory.
     prefix = PREFIXES[model_name]["doc"]
     vecs = model.encode(
