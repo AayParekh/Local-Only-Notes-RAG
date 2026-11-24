@@ -14,7 +14,8 @@ flipped from missing to complete or back; their ids are listed below the table. 
 interval includes 0: with a few dozen questions that is the usual outcome for a difference of one to three questions,
 so it says "cannot tell", not "no effect".
 
-For ranking configurations by recall@5 (embedders, search methods, chunk sizes), use compare.py instead.
+For ranking configurations (embedders, search methods, chunk sizes), use compare.py instead: by recall@5, or by
+context recall with --metric context.
 
 Prints settings, scores and question ids only (no note text).
 """
@@ -24,7 +25,7 @@ import sys
 
 import pandas as pd
 
-from journal_rag.compare import paired_bootstrap
+from journal_rag.compare import load_scores, paired_bootstrap
 from journal_rag.config import LOGGED_KEYS, OLD_ROW_DEFAULTS, RESULTS_PATH
 
 # A configuration is the logged keys plus `kinds`, as in compare.py.
@@ -32,17 +33,6 @@ CONFIG_COLS = LOGGED_KEYS + ["kinds"]
 # KB:DECISION a reranked run and its baseline must agree on every setting except rerank_on and k_candidates. Without a
 # reranker k_candidates only sets how long the dense list is (k_final is at most as big), so one baseline serves every pool size.
 PAIR_KEYS =[c for c in CONFIG_COLS if c not in ("rerank_on", "k_candidates")]
-
-
-def load_ctx(results_dir, run_id):
-    """Per-question ctx_all of one run as a Series indexed by question id, or None if the file is missing.
-    ctx_all is 1 if every expected phrase is in the top k_final chunks, else 0; unanswerable questions and questions
-    without phrases have none and are dropped."""
-    path = results_dir / "per_question" / f"{run_id}.csv"
-    if not run_id or not path.exists():
-        return None
-    s = pd.read_csv(path, dtype=str, keep_default_na=False)
-    return pd.to_numeric(s.set_index("id")["ctx_all"], errors="coerce").dropna()
 
 
 def pick_baseline(row, base):
@@ -85,7 +75,7 @@ def main():
         if b is None:
             print(f"no rerank_on=false baseline for k_candidates={r['k_candidates']}, k_final={r['k_final']}: run one.")
             continue
-        sr, sb = load_ctx(results_dir, r["run_id"]), load_ctx(results_dir, b["run_id"])
+        sr, sb = load_scores(results_dir, r["run_id"], "ctx_all"), load_scores(results_dir, b["run_id"], "ctx_all")
         if sr is None or sb is None:
             print(f"missing per-question file for k_candidates={r['k_candidates']}, k_final={r['k_final']}: re-run it.")
             continue
