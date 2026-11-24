@@ -16,12 +16,34 @@ SYSTEM = (
     "You answer questions about the user's personal notes. "
     "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
     "Rules:\n"
-    "1. After each claim, cite the passage number in square brackets, like [2].\n"
-    "2. With each citation, include a short exact quote from that passage "
+    "1. Keep the answer itself under 25 words. The citation numbers and quotes do not count toward the 25.\n"
+    "2. After each claim, cite the passage number in square brackets, like [2].\n"
+    "3. With each citation, include a short exact quote from that passage "
     'in double quotes, under 12 words, like [2] "exact words from the passage".\n'
-    "3. If the passages do not contain the answer, reply with exactly: NOT FOUND\n"
-    "4. If passages conflict, say so and cite both. Never guess."
+    "4. If the passages do not contain the answer, reply with exactly: NOT FOUND\n"
+    "5. If passages conflict, say so and cite both. Never guess."
 )
+
+# KB:DECISION (§5.6) length is limited by the prompt (rule 1: answer under 25 words, citations not counted), because the model
+# can plan for it. The token cap below is only a guard against a runaway reply, set high so it never cuts a normal answer's
+# citations (25 words plus ten cited quotes is ~300 tokens). A reply that hits it is flagged (CUT_OFF), never silently scored.
+# KB:LIMIT rule 1 also applies to list and multi-note questions, which may need more than 25 words; check them in the replies.
+# Thinking mode spends the cap on thinking, so it gets more.
+ANSWER_TOKEN_CAP = 1024
+THINK_TOKEN_CAP = 2048
+# KB:GOTCHA a stalled model (e.g. swapping on a full 16 GB laptop) hangs ollama.chat forever without a timeout. A normal reply
+# takes ~20 s; the timeout covers the whole reply because it is not streamed.
+REQUEST_TIMEOUT_S = 180
+CUT_OFF = "reply cut off at"   # start of the problem text; evaluate.py matches on it to record `truncated`
+_client = None
+
+
+def client():
+    global _client
+    if _client is None:
+        _client = ollama.Client(timeout=REQUEST_TIMEOUT_S)
+    return _client
+
 
 # The regex matches a citation like [2] "exact words from the passage". It captures the number and the quoted text. 
 # The quoted text must be at least 8 characters long, to avoid matching empty quotes or very short phrases.
@@ -75,18 +97,22 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
     passages = [chunks.at[i, "text"] for i, _ in hits]
-    r = ollama.chat(
+    cap = THINK_TOKEN_CAP if think else ANSWER_TOKEN_CAP
+    r = client().chat(
         model=cfg["llm_model"],
         messages=[
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": build_prompt(question, passages)},
         ],
         # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
-        options={"temperature": 0.1, "num_ctx": 8192}, # temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
+        options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
         think=think,
     )
     text = re.sub(r"<think>.*?</think>", "", r["message"]["content"], flags=re.S).strip() # remove the thinking text if present
-    return text, hits, passages, check_citations(text, passages)
+    problems = check_citations(text, passages)
+    if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
+        problems.append(f"{CUT_OFF} {cap} tokens")
+    return text, hits, passages, problems
 
 
 def main():

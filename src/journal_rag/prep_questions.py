@@ -26,11 +26,23 @@ key_phrases (optional column)
     If the column is missing, expected_answer holds the phrases instead: split on | and
     ALL must appear (evaluate.py, textnorm.phrase_in: whole-word for digits-only items and
     items of 2 characters or fewer, word-start otherwise).
+    In both modes every phrase is checked against the answer note text: a phrase in no note is a
+    hard error; one only in other notes, or one the scorer's word rule rejects, is a warning.
+
+source (optional column)
+    Who wrote the question: human or llm. evaluate.py copies it into eval/per_question/<run_id>.csv and
+    prints scores per source, so you can see whether model-written questions are easier than yours.
+    No column: every row is marked human in questions_clean.csv (the file predates LLM suggestions).
+    Column present: a blank or other value is a hard error, so provenance is never guessed.
+
+The COVERAGE GAPS section of the report shows how many questions each category still needs to reach --target-dev
+answerable dev questions, and which notes no question uses as an answer (counts only, no text).
 """
 import argparse
 from collections import Counter, defaultdict
 from difflib import get_close_matches
 import hashlib
+import math
 from pathlib import Path
 import re
 import statistics
@@ -41,7 +53,7 @@ import numpy as np
 import pandas as pd
 
 from journal_rag.config import chunks_path, load_config
-from journal_rag.textnorm import content_words, norm, title_overlap
+from journal_rag.textnorm import content_words, norm, phrase_in, title_overlap
 
 # ---- Settings (rules of thumb from the spec, not standards) -----------------
 # KB:DECISION categories are read from the spreadsheet, not hard-coded, so adding one (e.g. "multi-note") needs no code
@@ -70,6 +82,16 @@ COMMON_KEY_NOTES = 5      # a phrase found in more notes than this proves little
 NEAR_DUP_JACCARD = 0.8    # topic-word overlap at/above this = near-duplicate questions
 OVERUSED_NOTE = 3         # an answer note used by this many questions is over-represented
 MIN_FILENAME_CHARS = 6    # shorter filenames would match too many questions
+
+# KB:SPEC who wrote a question. Any other value is a hard error.
+# KB:DECISION a missing `source` column means every row was written by hand and is filled with "human" in questions_clean.csv
+# only (the original is never modified); once the column exists a blank cell is an error instead of a guess.
+VALID_SOURCES = ("human", "llm")
+DEFAULT_SOURCE = "human"
+# KB:DECISION 100 answerable dev questions, so one question moves a per-question score (recall@5, context recall) by
+# about 1 point; split evenly over the categories, each category score then moves 5 points per question.
+TARGET_DEV = 100
+LENGTH_BUCKETS = (100, 300, 1000, LONG_NOTE_WORDS)   # word-count edges for the notes table in COVERAGE GAPS
 
 TEXT_COLS = ["question", "expected_answer"]
 SHOWN_IDS = 8             # row ids listed per cleaning action
@@ -115,6 +137,26 @@ def build_resolver(note_ids, prefix):
     return resolve
 
 
+# KB:DECISION expected phrases are checked against the answer notes in both modes (key_phrases, and legacy expected_answer
+# split on |): one missing phrase sets evaluate's gold_all to 0. Not found in any note = hard error; only in other notes,
+# or only under norm (the scorer's phrase_in word rule rejects it) = warning. Reported by position, never the text.
+def check_phrase(rid, label, phrase, valid, norm_text, raw_text, errors, warnings):
+    """Is one expected phrase in the answer note(s) under the scorer's rule? `label` names it in the report ("key 2")."""
+    nk = norm(phrase)
+    hits = [n for n, t in norm_text.items() if nk in t]
+    if not any(n in valid for n in hits):
+        if hits:
+            warnings.append((rid, f"{label} is in {len(hits)} other note(s) but not the answer note(s): "
+                                  "wrong note id, or reworded?"))
+        else:
+            errors.append((rid, f"{label} not found in any note (typo? written from memory?)"))
+    elif not any(phrase_in(phrase, raw_text[n]) for n in valid):
+        warnings.append((rid, f"{label} is in the answer note only with spaces/punctuation ignored; the scorer "
+                              "rejects it (starts mid-word, or a short item that is not a whole word)"))
+    elif len(hits) > COMMON_KEY_NOTES:
+        warnings.append((rid, f"{label} appears in {len(hits)} notes: it barely proves the right note was used"))
+
+
 # ---- Step 1: clean ---------------------------------------------------------------
 def clean(q, resolve, note_ids, has_keys, errors):
     """Return (cleaned frame, actions). actions maps a fix name to the row ids it touched.
@@ -133,7 +175,8 @@ def clean(q, resolve, note_ids, has_keys, errors):
         for i in q.index[raw[col] != q[col]]:
             fix(i, "whitespace stripped from a cell")
 
-    placeholder = (q.drop(columns=["id"]) == "").all(axis=1)  # id filled (or not), rest empty
+    # id filled (or not), rest empty; `source` is ignored so a column pre-filled down the sheet keeps blank rows blank
+    placeholder = (q.drop(columns=["id", "source"], errors="ignore") == "").all(axis=1)
     n_dropped = int(placeholder.sum())
     q = q[~placeholder].copy()
 
@@ -143,7 +186,7 @@ def clean(q, resolve, note_ids, has_keys, errors):
             if new != q.at[i, col]:
                 q.at[i, col] = new
                 fix(i, "text normalized (NFKC / inner whitespace)")
-        for col in ("category", "split"):
+        for col in ("category", "split", "source"):
             if col in q.columns and q.at[i, col] != q.at[i, col].lower():
                 q.at[i, col] = q.at[i, col].lower()
                 fix(i, f"{col} lowercased")
@@ -198,6 +241,12 @@ def clean(q, resolve, note_ids, has_keys, errors):
 # KB:SPEC (§5.7) assigns dev/holdout at random within each category (about 1/3 holdout) and never overwrites a split.
 # KB:DECISION rows with a non-empty split are treated as pinned (tuned questions go to dev by hand first) and are left alone;
 # only rows with an empty split are assigned. Rows are visited in id order so the result does not depend on row order.
+def holdout_count(n):
+    """How many of n unsplit questions in one category go to the holdout (at least 1, never all of them)."""
+    n_hold = max(1, round(n * HOLDOUT_SHARE))
+    return min(n_hold, n - 1) if n > 1 else 0
+
+
 def assign_splits(q, valid_idx):
     todo = [i for i in valid_idx if q.at[i, "split"] == ""]
     rng = np.random.default_rng(SPLIT_SEED)
@@ -206,12 +255,76 @@ def assign_splits(q, valid_idx):
         by_cat[q.at[i, "category"]].append(i)
     for cat in sorted(by_cat):
         g = by_cat[cat]
-        n_hold = max(1, round(len(g) * HOLDOUT_SHARE))
-        n_hold = min(n_hold, len(g) - 1) if len(g) > 1 else 0
-        hold = set(rng.choice(len(g), n_hold, replace=False).tolist())
+        hold = set(rng.choice(len(g), holdout_count(len(g)), replace=False).tolist())
         for k, i in enumerate(g):
             q.at[i, "split"] = "holdout" if k in hold else "dev"
     return len(todo)
+
+
+# ---- Coverage gaps ------------------------------------------------------------------
+def new_rows_for_dev(need):
+    """Fewest new questions in one category that leave `need` of them in dev after the usual split."""
+    n = need
+    while n - holdout_count(n) < need:
+        n += 1
+    return n
+
+
+def dev_shortfall(dev, cats, target_dev):
+    """(per-category target, {category: (short, new rows)}): dev questions missing against the target, and the new
+    questions to write to close it when new rows get the usual random split. `dev` counts dev questions per category."""
+    per_cat = math.ceil(target_dev / len(cats))
+    short = {c: max(0, per_cat - dev[c]) for c in cats}
+    return per_cat, {c: (short[c], new_rows_for_dev(short[c])) for c in cats}
+
+
+def unanswerable_needed(n_answerable):
+    """Unanswerable questions the spec's minimum share asks for, given this many answerable ones."""
+    return math.ceil(n_answerable * MIN_UNANSWERABLE / (1 - MIN_UNANSWERABLE))
+
+
+# KB:LIMIT most notes will never be an answer note (a few hundred questions cannot cover hundreds of notes), so "unused"
+# is where to aim new questions, not a defect; short and trivial notes are poor targets.
+def report_gaps(rows, categories, notes, target_dev):
+    """Print where the question set is thin: the shortfall per category against the dev target, and which notes no
+    question uses as an answer, by kind and length. Counts only, never question or note text."""
+    cats = [c for c in categories if c != UNANSWERABLE]
+    if not cats:
+        return
+    dev = Counter(r["category"] for r in rows if r["split"] == "dev")
+    per_cat, need = dev_shortfall(dev, cats, target_dev)
+    print(f"\nCOVERAGE GAPS  (target: {per_cat * len(cats)} answerable dev questions, {per_cat} per category)")
+    print(f"  {'category':<13}{'dev':>4}{'target':>8}{'short':>7}{'new rows':>10}")
+    short_total = new_total = 0
+    for c in cats:
+        short, new = need[c]
+        short_total += short
+        new_total += new
+        print(f"  {c:<13}{dev[c]:>4}{per_cat:>8}{short:>7}{new:>10}")
+    print(f"  {'total':<13}{sum(dev[c] for c in cats):>4}{per_cat * len(cats):>8}{short_total:>7}{new_total:>10}")
+    print(f"  'short' = questions missing from dev. 'new rows' = questions to write if they get the usual random split\n"
+          f"  (about {HOLDOUT_SHARE:.0%} go to the holdout); set split=dev on the new rows to keep them all in dev, then it is 'short'.")
+    answerable = sum(1 for r in rows if r["category"] in cats)
+    have_un = sum(1 for r in rows if r["category"] == UNANSWERABLE)
+    print(f"  unanswerable: {have_un} now; the spec wants {MIN_UNANSWERABLE:.0%} of all questions, so at least "
+          f"{unanswerable_needed(answerable + new_total)} with the usual split or "
+          f"{unanswerable_needed(answerable + short_total)} with every new row in dev")
+
+    used = {n for r in rows if r["category"] in cats for n in r["ids"]}
+    idle = ~notes["note_id"].isin(used)
+    print(f"\n  notes no question uses as an answer: {idle.sum()} of {len(notes)} ({idle.mean():.0%})")
+    print(f"  {'by kind':<20}{'notes':>6}{'unused':>8}")
+    for kind, g in notes.groupby("kind"):
+        print(f"  {kind:<20}{len(g):>6}{idle[g.index].sum():>8}")
+    edges = [0, *LENGTH_BUCKETS, math.inf]
+    labels = ([f"up to {LENGTH_BUCKETS[0]} words"]
+              + [f"{a + 1}-{b} words" for a, b in zip(LENGTH_BUCKETS, LENGTH_BUCKETS[1:])]
+              + [f"over {LENGTH_BUCKETS[-1]} words"])
+    bucket = pd.cut(notes["words"], bins=edges, labels=labels, include_lowest=True)
+    print(f"  {'by length':<20}{'notes':>6}{'unused':>8}")
+    for label in labels:
+        in_bucket = bucket == label
+        print(f"  {label:<20}{in_bucket.sum():>6}{(in_bucket & idle).sum():>8}")
 
 
 # ---- Main ---------------------------------------------------------------------
@@ -224,6 +337,8 @@ def main():
     ap.add_argument("--out", type=Path, help="default: questions_clean.csv next to the questions file")
     ap.add_argument("--verbose", action="store_true", help="one line per question")
     ap.add_argument("--allow-errors", action="store_true", help="write the output even with hard errors")
+    ap.add_argument("--target-dev", type=int, default=TARGET_DEV,
+                    help=f"answerable dev questions wanted, for the COVERAGE GAPS section (default {TARGET_DEV})")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -253,6 +368,9 @@ def main():
     has_keys = "key_phrases" in q.columns  # optional column switches on key-phrase mode
     if "split" not in q.columns:
         q["split"] = ""
+    source_added = "source" not in q.columns
+    if source_added:
+        q["source"] = DEFAULT_SOURCE
     in_sha = hashlib.sha256(qpath.read_bytes()).hexdigest()[:12]
 
     # -- 2. Precompute per-note data once (60 questions x 569 notes adds up otherwise).
@@ -261,10 +379,13 @@ def main():
     title_words = {n: content_words(t) for n, t in by_id["title"].items()}
     text_words = {n: content_words(t) for n, t in by_id["text"].items()}
     norm_text = {n: norm(t) for n, t in by_id["text"].items()}   # for key phrase matching
+    raw_text = by_id["text"].to_dict()                            # for the scorer's own rule (phrase_in)
 
     # -- 3. Clean, then check each question row.
     errors, warnings, rows = [], [], []
     q, actions = clean(q, build_resolver(note_ids, prefix), note_ids, has_keys, errors)
+    if source_added:
+        actions["no source column: every row marked human"] = q["id"].tolist()
     id_rows = id_total = id_bad_rows = id_bad_total = 0  # answer_note_ids tallies for the summary line
 
     for i, r in q.iterrows():
@@ -278,6 +399,8 @@ def main():
         split = r["split"]
         if split not in VALID_SPLITS:
             errors.append((rid, "split must be blank, dev or holdout"))
+        if r["source"] not in VALID_SOURCES:
+            errors.append((rid, f"source must be {' or '.join(VALID_SOURCES)}"))
 
         if not r["question"]:
             errors.append((rid, "row has no question text"))
@@ -336,6 +459,11 @@ def main():
             if min(len(norm(p)) for p in phrases) <= SHORT_ANSWER_CHARS:
                 warnings.append((rid, "an expected_answer phrase is very short: it is matched as a whole word, "
                                       "so a reworded reply may miss it"))
+            for j, p in enumerate(phrases, start=1):
+                if not norm(p):
+                    errors.append((rid, f"phrase {j} has no letters or digits"))
+                elif valid:  # id problems are already reported; without a valid note there is no text to check
+                    check_phrase(rid, f"phrase {j}", p, valid, norm_text, raw_text, errors, warnings)
 
         # key-phrase mode: check each phrase (by position only, never printing its text)
         if has_keys and cat != UNANSWERABLE and keys:
@@ -354,18 +482,8 @@ def main():
                                           "a substring test also matches it inside other words or numbers"))
                 if k.endswith((".", ",", ";", ":", "!", "?")):
                     warnings.append((rid, f"key {j} ends in punctuation (ignored by the matching rule)"))
-                if not valid:
-                    continue  # id problem already reported; can't check the text
-                hits = [n for n, t in norm_text.items() if nk in t]
-                if not any(n in valid for n in hits):
-                    if hits:
-                        warnings.append((rid, f"key {j} is in {len(hits)} other note(s) but not the answer "
-                                              "note(s): wrong note id?"))
-                    else:
-                        errors.append((rid, f"key {j} not found in any note (typo? written from memory?)"))
-                elif len(hits) > COMMON_KEY_NOTES:
-                    warnings.append((rid, f"key {j} appears in {len(hits)} notes: it barely "
-                                          "proves the right note was used"))
+                if valid:  # id problems are already reported; without a valid note there is no text to check
+                    check_phrase(rid, f"key {j}", k, valid, norm_text, raw_text, errors, warnings)
 
         # the question names the answer note's file: a giveaway for keyword search
         for n in valid:
@@ -392,7 +510,7 @@ def main():
                                       f"topic words - grep to confirm: {shown}"))
 
         rows.append(dict(idx=i, id=rid, category=cat, question=r["question"], ids=valid, split=split,
-                         n_keys=len(keys), title_ov=title_ov, novel=novel, qw=qw))
+                         source=r["source"], n_keys=len(keys), title_ov=title_ov, novel=novel, qw=qw))
 
     # categories come from the file itself; check the label set looks sane
     counts = Counter(r["category"] for r in rows if r["category"])
@@ -463,7 +581,7 @@ def main():
     wrote = not errors or args.allow_errors
     if wrote:
         base = ["id", "question", "category", "answer_note_ids", "expected_answer"]
-        cols = base + (["key_phrases"] if has_keys else []) + ["split"]
+        cols = base + (["key_phrases"] if has_keys else []) + ["split", "source"]
         cols += [c for c in q.columns if c not in cols]   # unknown extra columns go last
         q[cols].to_csv(opath, index=False, encoding="utf-8", lineterminator="\n")
         out_sha = hashlib.sha256(opath.read_bytes()).hexdigest()[:12]
@@ -503,6 +621,13 @@ def main():
         n = counts[c]
         flag = f"   <- under {MIN_PER_CATEGORY}: per-category scores will be noise" if n < MIN_PER_CATEGORY else ""
         print(f"  {c:<13}{n:>3}  {n / total:>4.0%}{flag}")
+
+    if rows:
+        print("\nSOURCE (who wrote each question)")
+        print(pd.crosstab(pd.Series([r["source"] or "(blank)" for r in rows], name="source"),
+                          pd.Series([r["split"] or "unassigned" for r in rows], name="split"), margins=True).to_string())
+
+    report_gaps(rows, categories, notes, args.target_dev)
 
     if has_keys:
         answerable = [r for r in rows if r["category"] and r["category"] != UNANSWERABLE]

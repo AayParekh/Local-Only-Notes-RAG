@@ -101,7 +101,7 @@ On dev (about 41 scored questions), with 400-token chunks:
 | hybrid | 86.2% |
 | BM25 | 76.4% |
 
-All three cleared the spec's go/no-go bar (about 70%). But hybrid, chosen earlier from one question, was not better than the simpler dense search.
+All three cleared the spec's go/no-go bar (about 70%). But hybrid, was not better than the simpler dense search.
 
 ### 4. Chunk size 150 beats 400
 
@@ -128,7 +128,7 @@ What the test said (dev, 13 configurations):
 
 The first full answer run stalled on question 19. The cause was memory, not code: the answer model takes about 6.1 GB, and Firefox (around 11 GB across its processes), a day-old Pylance language server (4 GB) and Safari left no headroom. Swap climbed to 17.6 of 18.4 GB. Quitting the browsers and restarting the language server fixed it; the run now goes through `caffeinate -i` on a clean machine.
 
-**Learned:** on a 16 GB machine the answer model leaves room for little else. Answer runs write results only at the end, and generation has no output-length cap, so a stall loses the run. Saving after each question and capping output length are known improvements not yet made.
+**Learned:** on a 16 GB machine the answer model leaves room for little else. Answer runs used to write results only at the end, with no output-length cap and no request timeout, so a stall lost the whole run. Now each reply is saved as it is made, the prompt asks for answers under 25 words (citations not counted) and output is capped at 1024 tokens as a runaway guard (a cut-off reply is flagged, not silently scored), each request times out after 180 s, and a stopped run continues with `evaluate --answers --resume RUN_ID`.
 
 ### 7. The automatic answer score was misleading
 

@@ -5,6 +5,7 @@ never the original. Run it yourself on your laptop:
     HF_HUB_OFFLINE=1 uv run python -m journal_rag.evaluate                       # dev split, retrieval only
     HF_HUB_OFFLINE=1 uv run python -m journal_rag.evaluate --set search_method=dense --kinds personal
     HF_HUB_OFFLINE=1 uv run python -m journal_rag.evaluate --answers             # slow, ~20 s per question
+    HF_HUB_OFFLINE=1 uv run python -m journal_rag.evaluate --answers --resume 20261124T101500   # after a stop; same settings
     HF_HUB_OFFLINE=1 uv run python -m journal_rag.evaluate --split holdout --confirm-holdout   # once, at the end
 
 Retrieval is scored at note level on the top 50 notes. Unanswerable questions are skipped there.
@@ -26,6 +27,7 @@ settings, ids and scores, no text. compare.py pairs the per-question files to te
 """
 import argparse
 import hashlib
+import json
 import sys
 
 import pandas as pd
@@ -39,7 +41,7 @@ from journal_rag.config import (
     RESULTS_PATH,
 )
 from journal_rag.embed import load_index
-from journal_rag.generate import answer_question
+from journal_rag.generate import answer_question, ANSWER_TOKEN_CAP, CUT_OFF, SYSTEM
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
 from journal_rag.search import search
 from journal_rag.textnorm import phrase_in
@@ -136,16 +138,38 @@ def answer_ok(reply, category, keys):
     return not not_found and all(phrase_in(k, reply) for k in keys)
 
 
-def score_answers(q, cfg, model, chunks, vecs, kinds):
-    rows = []
+def run_signature(cfg, args, q_hash):
+    """Everything that makes two answer runs comparable; --resume refuses to continue a run where any of it differs."""
+    return {**{k: cfg[k] for k in LOGGED_KEYS}, "llm_model": cfg["llm_model"], "answer_token_cap": ANSWER_TOKEN_CAP,
+            "prompt_sha": hashlib.sha256(SYSTEM.encode()).hexdigest()[:12],
+            "kinds": args.kinds or "all", "split": args.split, "questions_sha": q_hash}
+
+
+def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
+    """Answer every question, appending each row to `partial` the moment it is done, so a stall or Ctrl-C loses one reply."""
+    done = pd.read_csv(partial, dtype=str, keep_default_na=False)["id"].tolist() if partial.exists() else []
+    if done:
+        print(f"  resuming: {len(done)} of {len(q)} already answered")
     for r in q.itertuples():
-        keys = phrases_of(r)
-        reply, _, _, problems = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
-        ok = answer_ok(reply, r.category, keys)
-        print(f"  {r.id:<8}{'correct' if ok else 'WRONG':<9}citations {'ok' if not problems else 'FLAGGED'}")
-        rows.append(dict(id=r.id, category=r.category, split=r.split, correct=ok,
-                         citations_ok=not problems, answer=reply))
-    return pd.DataFrame(rows)
+        if r.id in done:
+            continue
+        try:
+            reply, _, _, problems = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
+        except (Exception, KeyboardInterrupt) as e:   # a timeout, Ollama down, out of memory, or you pressing Ctrl-C
+            sys.exit(f"\nstopped at {r.id} ({len(done)} of {len(q)} saved): {type(e).__name__} {e}\n"
+                     f"fix the cause (see README: free memory, is Ollama running?), then continue with:  --answers --resume {run_id}")
+        ok = answer_ok(reply, r.category, phrases_of(r))
+        cut = any(p.startswith(CUT_OFF) for p in problems)
+        print(f"  {r.id:<8}{'correct' if ok else 'WRONG':<9}citations {'ok' if not problems else 'FLAGGED'}"
+              + ("  (reply cut off at the token cap)" if cut else ""))
+        row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
+                                 citations_ok=not problems, truncated=cut, answer=reply)])
+        row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
+        done.append(r.id)
+    ans = pd.read_csv(partial, dtype=str, keep_default_na=False)
+    for c in ("correct", "citations_ok", "truncated"):
+        ans[c] = ans[c].eq("True")
+    return ans.set_index("id").loc[q["id"]].reset_index()[["id", "category", "split", "correct", "citations_ok", "truncated", "answer"]]
 
 
 def by_category(df, col, mask=None):
@@ -176,8 +200,11 @@ def main():
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="override a config.yaml key for this run (repeatable)")
     ap.add_argument("--answers", action="store_true", help="also generate and score answers (slow)")
+    ap.add_argument("--resume", metavar="RUN_ID", help="with --answers: continue a stopped answer run, keeping its saved replies")
     ap.add_argument("--verbose", action="store_true", help="one line per question (ids and scores)")
     args = ap.parse_args()
+    if args.resume and not args.answers:
+        sys.exit("--resume continues an answer run: add --answers.")
     if args.split != "dev" and not args.confirm_holdout:
         sys.exit("The holdout is run once, at the end. Add --confirm-holdout if this is that run.")
 
@@ -221,6 +248,14 @@ def main():
     print(f"\n  {'category':<13}{'n':>3}  recall@{K_HEADLINE}     MRR  context")
     for c in r5:
         print(f"  {c:<13}{n_cat[c]:>3}  {fmt(r5[c])}  {mrr[c]:6.3f}  {fmt(ctx_cat.get(c))}")
+    # KB:SPEC prep_questions writes `source` (human or llm); older clean files have none. Shown only when both kinds are present.
+    if "source" in q.columns and q["source"].nunique() > 1:
+        src = q.set_index("id")["source"]
+        print(f"\n  {'source':<13}{'n':>3}  recall@{K_HEADLINE}     MRR  context")
+        for s in sorted(src.unique()):
+            sub = ret[ret["id"].isin(src.index[src == s])]
+            print(f"  {s:<13}{len(sub):>3}  {fmt(sub.loc[~sub['ceiling_limited'], f'recall{K_HEADLINE}'].mean())}"
+                  f"  {sub['mrr'].mean():6.3f}  {fmt(ctx.loc[ctx['id'].isin(sub['id']), 'ctx_all'].mean())}")
     if args.verbose:
         print("\nPER QUESTION  (id, category, needs, gold notes, ranks of gold notes, recall@5, mrr)")
         for _, r in ret.iterrows():
@@ -228,7 +263,8 @@ def main():
                   f"{r[f'recall{K_HEADLINE}']:5.2f}{r['mrr']:7.3f}")
 
     now = pd.Timestamp.now()
-    run_id = now.strftime("%Y%m%dT%H%M%S")   # names this run's per-question file; sweeps run one at a time
+    # names this run's per-question file; sweeps run one at a time. A resumed run keeps the stopped run's id.
+    run_id = args.resume or now.strftime("%Y%m%dT%H%M%S")
     row = dict(timestamp=now.isoformat(timespec="seconds"), run_id=run_id, commit=git_commit(),
                split=args.split, kinds="+".join(args.kinds) if args.kinds else "all",
                **{k: cfg[k] for k in LOGGED_KEYS}, questions_sha=q_hash, n_questions=len(q),
@@ -243,16 +279,33 @@ def main():
                n_context=int(ctx["ctx_all"].notna().sum()))
 
     if args.answers:
-        print(f"\nANSWERS ({len(q)} questions, ~20 s each)")
-        ans = score_answers(q, cfg, model, chunks, vecs, args.kinds)
-        ans.to_csv(cfg["data_root"] / "answers_last.csv", index=False)
+        print(f"\nANSWERS ({len(q)} questions, ~20 s each; run {run_id}, saved after every question)")
         (cfg["data_root"] / "answers").mkdir(exist_ok=True)   # kept per run: review_answers pairs verdicts with a run_id
+        # KB:PRIVACY the partial file holds reply text, so it stays in the private data folder; it is deleted once the run completes.
+        partial = cfg["data_root"] / "answers" / f"{run_id}.partial.csv"
+        sig_path = partial.with_suffix(".json")
+        sig = run_signature(cfg, args, q_hash)
+        if args.resume:
+            if not sig_path.exists():
+                sys.exit(f"nothing to resume: no saved partial run {run_id}.")
+            old = json.loads(sig_path.read_text())
+            diff = [k for k in sig if old.get(k) != sig[k]]
+            if diff:   # a mixed run would score replies made under different settings as one
+                sys.exit(f"cannot resume {run_id}: these settings differ from the stopped run: {', '.join(diff)}")
+        else:
+            sig_path.write_text(json.dumps(sig))
+        ans = score_answers(q, cfg, model, chunks, vecs, args.kinds, partial, run_id)
+        ans.to_csv(cfg["data_root"] / "answers_last.csv", index=False)
         ans.to_csv(cfg["data_root"] / "answers" / f"{run_id}.csv", index=False)
+        partial.unlink()
+        sig_path.unlink()
         acc = by_category(ans, "correct")
         # KB:LIMIT (§5.7) upper bound: a hedged reply that contains the key phrases still counts, and any reply
         # containing NOT FOUND passes an unanswerable question. Read answers_last.csv yourself.
         print(f"\n  answer accuracy {fmt(ans['correct'].mean())} over {len(ans)}; "
               f"citation check passed {fmt(ans['citations_ok'].mean())}")
+        if ans["truncated"].any():   # also counted in the citation check; listed because a cut-off reply is not a fair test
+            print(f"  cut off at the {ANSWER_TOKEN_CAP}-token cap: {', '.join(ans.loc[ans['truncated'], 'id'])}")
         for c, v in acc.items():
             print(f"  {c:<13}{(ans['category'] == c).sum():>3}  {fmt(v)}")
         row.update(answer_acc=ans["correct"].mean(), citations_ok=ans["citations_ok"].mean(), n_answers=len(ans),
@@ -263,6 +316,8 @@ def main():
     per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov", "gold_all"]], on="id", how="left")
     if args.answers:
         per_q = per_q.merge(ans[["id", "correct"]], on="id", how="outer")   # answers also cover unanswerable questions
+    if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name
+        per_q["source"] = per_q["id"].map(q.set_index("id")["source"])
     PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)
     per_q.to_csv(PER_QUESTION_DIR / f"{run_id}.csv", index=False)
     append_result(row)
