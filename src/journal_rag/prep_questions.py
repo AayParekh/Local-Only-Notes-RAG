@@ -21,8 +21,11 @@ key_phrases (optional column)
     Matching rule - evaluate.py must import textnorm.norm and apply it to BOTH the reply
     and each phrase, then test `phrase in reply`: lowercase, curly quotes -> straight,
     punctuation and spaces removed.
-    If the column exists, answerable rows need key_phrases, and expected_answer becomes
-    a free-form reference answer for you to read (its length is no longer checked).
+    If the column exists, expected_answer becomes a free-form reference answer for you and
+    judge.py to read (its length is no longer checked). Answerable rows need key_phrases, an
+    expected_answer, or both: a row with only expected_answer is "judge-only" (for answers the
+    notes do not state word for word); context recall and the phrase score skip it.
+    Unanswerable rows leave answer_note_ids, expected_answer and key_phrases all empty.
     If the column is missing, expected_answer holds the phrases instead: split on | and
     ALL must appear (evaluate.py, textnorm.phrase_in: whole-word for digits-only items and
     items of 2 characters or fewer, word-start otherwise).
@@ -417,10 +420,15 @@ def main():
             if not ids:
                 errors.append((rid, "no answer_note_ids"))
             if has_keys:
-                if not keys:
-                    errors.append((rid, "no key_phrases (the scorer has nothing to check)"))
+                # KB:DECISION (§5.7) no key_phrases but an expected_answer = a judge-only question (the answer is not in
+                # the notes word for word); only judge.py scores its answer, context recall skips it.
+                if not keys and not expected:
+                    errors.append((rid, "no key_phrases and no expected_answer (nothing can score the answer)"))
+                elif not keys:
+                    warnings.append((rid, "judge-only: no key_phrases, so only judge.py scores the answer "
+                                          "(context recall and the phrase score skip it)"))
                 if not expected:
-                    warnings.append((rid, "no expected_answer (nothing to compare against when reading answers)"))
+                    warnings.append((rid, "no expected_answer (the judge and your review have no reference)"))
             elif not expected:
                 errors.append((rid, "no expected_answer"))
 

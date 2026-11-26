@@ -90,7 +90,7 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 
 **Config keys** (`config.yaml`; every run logs the ones in bold)
 
-`data_dir`, `questions_file`, **`embed_model`**, `llm_model`, **`chunk_tokens`**, **`overlap_tokens`**, **`header_on`**, **`search_method`** (dense | bm25 | hybrid), **`bm25_stem`**, **`k_candidates`**, **`rrf_k`**, `k_final`. Planned: `rerank_on`, `include_kinds`, `agent_on`. Remove `date_filter_on` if still present. Add `rerank_on` and `k_final` to the logged keys when the reranker lands.
+`data_dir`, `questions_file`, **`embed_model`**, `llm_model`, **`chunk_tokens`**, **`overlap_tokens`**, **`header_on`**, **`search_method`** (dense | bm25 | hybrid), **`bm25_stem`**, **`k_candidates`**, **`rrf_k`**, `k_final`, `context_budget` (evaluation only; logged as a results column, not part of a configuration's identity). Planned: `rerank_on`, `include_kinds`, `agent_on`. Remove `date_filter_on` if still present. Add `rerank_on` and `k_final` to the logged keys when the reranker lands.
 
 ## 5. Components
 
@@ -106,7 +106,9 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - Title is added to `embed_text` only (capped at 100 characters). An assert checks every `embed_text` fits the model's 512-token limit.
 - Output file name encodes the settings. Result at 400/50/header on: 2,611 chunks (2,034 personal, 577 quotes); tokens min/median/max 11 / 350 / 402; most chunks from one note 43; top 10 notes hold 13% of chunks.
 - Observed risks: very short chunks (11 tokens) can match too easily; chunks made mostly of URLs, image embeds or table markup embed poorly.
-- Planned: a `--set key=value` option so chunk size can be changed for a run without editing the config; URL/image-link cleanup as an experiment.
+- `--set key=value` changes chunk settings for one run without editing the config (`sweep.py` uses it). Each embedder's input limit is in `config.MODEL_MAX_TOKENS` (MiniLM: 256; others 512), and the assert uses it.
+- The file name does not encode the tokenizer: bge-small, bge-base and MiniLM share one BERT uncased vocabulary (checked), so one chunk file serves all three.
+- Planned: URL/image-link cleanup as an experiment.
 
 **5.3 Embed** (`embed.py`, `check_embeddings.py`) **[done]**
 - `sentence-transformers`, `device="mps"`, normalized float32 vectors, batch size 32. First model: `BAAI/bge-small-en-v1.5` (384 dimensions; 2,611 vectors embedded in ~17 s).
@@ -139,14 +141,23 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - **Size and writing:** at least 30 questions, roughly 2/3 `dev` and 1/3 `holdout`; at least 10% unanswerable; at least half paraphrased away from the note's wording. Write about half from random notes (`sample_notes.py` prints random notes to your own screen), not from notes you remember. Questions written after watching the system fail are not independent tests; the three early questions used while debugging belong in `dev` and will score better than fresh ones.
 - **Splits:** assigned randomly within each category by `prep_questions.py`, which also cleans and validates the file and writes `questions_clean.csv` (the original is never modified). Existing splits are never overwritten. Pin tuned questions to `dev` by hand first.
 - **Retrieval metrics** (note level, top 50 candidates): recall@5 and MRR, overall and per category. Unanswerable questions are skipped here.
+- **Context recall** (no model, answerable questions): are all key phrases in what generation would send? Scored two ways. `context_all`: the top `k_final` chunks, which is exactly what `generate.py` sends. `context_budget_all`: the top chunks whose `text` fits in `context_budget` tokens (config, default 1200 ≈ 150 × 8; counted with the embedder's tokenizer). Compare chunk sizes on the budget score: at equal `k_final`, 400-token chunks send about 2.7 times the text of 150-token chunks and win by volume. `context_gold` is the ceiling: the share of questions whose phrases appear in their gold notes at all.
+- **What to fill in per question.**
+  - Unanswerable: `answer_note_ids`, `expected_answer` and `key_phrases` all stay empty. A reply counts as right if it declines; `judge.py` also checks that it does not slip an answer in.
+  - Answerable: `answer_note_ids`, plus `key_phrases` (exact strings from the note), `expected_answer` (your reference answer, in any wording), or both.
+  - **Judge-only** (only `expected_answer`): use it for answers the notes never state word for word, e.g. inferred ("did it get heavier?"), counted, summarised. Context recall and the phrase score skip these; recall@5 still counts them, and only `judge.py` scores the answer. A paraphrased *question* is a different thing: it tests retrieval (dense search should find the note without shared words) and can still have exact key phrases.
 - **Answer stage** (`--answers`, slow, ~20 s per question): counts a reply correct if `expected_answer` appears and it is not NOT FOUND; for unanswerable questions, if it says NOT FOUND. This is an upper bound (a hedged reply that mentions the string still counts; a long reply with a trailing NOT FOUND counts on unanswerable questions). Read `answers_last.csv` yourself. Consider requiring that an unanswerable reply is essentially just NOT FOUND.
 - **Overrides and logging:** `--set key=value` overrides config for one run. Each run appends a row to `eval/results.csv` with the logged config keys, `kinds`, git commit, split, scores, per-category recall, and a hash of the question file (add the hash column before the first real run). Per-question ranks go to `<data>/last_run.csv`.
 - **Holdout** needs `--confirm-holdout`. Run it once, at the end.
 - `evaluate` does not re-chunk or download models. Changing chunk size means re-running `chunk.py` first; a new embedding model needs a download (offline mode off) and a `PREFIXES` entry.
 
 **5.8 Sweep and compare** (`sweep.py`, `compare.py`) **[code written]**
-- `sweep.py KEY=v1,v2 KEY=v1,v2 ...` runs the cross product, one `evaluate` call per combination, offline by default (`--online` once per new model, `--dry-run` to count runs). Sweep retrieval only; run `--answers` on the top two or three configurations.
-- `compare.py` prints one row per distinct configuration (latest run, latest question file), sorted by recall@5, with per-category recall and a `tie_w_best` flag from a paired bootstrap against the best configuration (95% interval of the per-question recall@5 difference includes 0 = tie; needs `eval/per_question/<run_id>.csv`, which `evaluate` writes for every run).
+- `sweep.py KEY=v1,v2 KEY=v1,v2 ...` runs the cross product, one `evaluate` call per combination, offline except for the first run of an uncached model (`--dry-run` lists the runs). Sweep retrieval only; run `--answers` on the top two or three configurations.
+- Chunk settings can be swept: a missing chunk file, or one older than `notes.parquet`, is built with `chunk.py --set ...` first, and `evaluate` embeds on its cache miss.
+- The grid is pruned before running: knobs `search.py` ignores are dropped (`bm25_stem` with dense, `rrf_k` unless hybrid), and so are the duplicates that leaves. Otherwise they appear as identical rows that `compare` reports as ties. Combinations whose chunks are longer than the embedder reads (MiniLM above ~254 tokens) are skipped.
+- `sweep`, `evaluate --answers` and `judge` keep the Mac awake until they end (`caffeinate -i -w <pid>`). Closing the lid still sleeps it.
+- Every run logs its index size (`n_chunks`, `embed_dim`, `chunks_mb`, `vectors_mb`, and `model_mb` for the embedder in the HF cache). `compare --sizes` shows one row per chunk settings × embed_model.
+- `compare.py` prints one row per distinct configuration (latest run, latest question file), sorted by recall@5, with per-category recall and a `tie_w_best` flag from a paired bootstrap against the best configuration (95% interval of the per-question difference includes 0 = tie; needs `eval/per_question/<run_id>.csv`, which `evaluate` writes for every run). `--metric context` ranks by `context_all` within each `k_final`; `--metric budget` ranks by `context_budget_all` within each `context_budget` (use it across chunk sizes). `compare_context.py` pairs each reranked run with its no-rerank baseline.
 - Commit code before a batch of runs: the log stores the commit hash but not uncommitted edits.
 - Sweeps invite overfitting. Sweep within one stage, lock the winner, and treat the top row as a candidate, not a finding.
 
@@ -177,10 +188,56 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 
 ## 7. Experiment protocol
 
-- **Baseline:** bge-small, 400/50 tokens, title header on, hybrid, stemming on, all kinds, no reranker.
-- **Order, locking each winner before the next:** (1) chunk size 150 vs 400; (2) embedding model: bge-small, bge-base, nomic, MiniLM (MiniLM's ~256-token limit needs ~200-token chunks, so it gets its own config); (3) search method and stemming; (4) `kind`: all vs `personal` only; (5) reranker on/off; (6) generation: `k_final`, passage order, URL cleanup, prompt; (7) tools, then agent.
-- Run `check_embeddings.py` after each re-embed. Change one knob per run, except grids within a stage.
-- Question tuning rule: do not edit questions after seeing scores, and do not look at the holdout until the end.
+Redone on the new dev set (Nov 2026). The earlier locks (dense, bge-small, 150 tokens, no reranker; README timeline) were made on 42 answerable questions with recall@5 saturated at 97.6%. Treat them as the starting config, not as results.
+
+**Why top-down.** The knobs sit in three layers, and changing a layer invalidates everything tuned below it:
+
+1. **Index** (`chunk_tokens`, `embed_model`; secondary: `overlap_tokens`, `header_on`). Decides which chunks exist and what their vectors are. A reranker or search method tuned on 150-token chunks has to be re-tuned if the index changes to 400. This is the costliest layer to change: re-chunk plus re-embed.
+2. **Ranking** (`search_method`, `bm25_stem`, `rrf_k`, `rerank_on`, `k_candidates`). Only re-orders what the index holds, and runs take seconds to a minute.
+3. **Budget and generation** (`k_final`, LLM, prompt). How much context the model gets and who reads it. Context recall rises with `k_final` every time; only the answer model pushes back (the 4B model got worse with more passages, §5.6), so no retrieval metric can choose it.
+
+So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. chunk size × embedder), lock the winner in `config.yaml`, and commit before the next stage. A re-check at the end of retrieval catches interaction across stages (a reranker helps a weak index more than a strong one, §5.5).
+
+**Metrics.** recall@5 and MRR are secondary: saturated on the old set. Retrieval is judged by context recall:
+- Stage 1 compares chunk sizes, so it uses the budget score (`compare --metric budget`). At equal `k_final`, bigger chunks win by sending more text.
+- From stage 2 on, chunk size is fixed: set `k_final ≈ context_budget / chunk_tokens` and use `context_all` (`compare --metric context`, `compare_context`).
+
+"Excellent" is measured against the ceiling `context_gold`, not 100%: a question whose phrases are not in its gold notes cannot pass whatever retrieval does.
+
+**Ties.** About 100 answerable dev questions, so one question is one point, and differences under about 5 points will usually be ties. On a tie keep the simpler or cheaper option: the smaller model, dense over hybrid, no reranker, fewer chunks. The top row of a sweep is a candidate, not a finding.
+
+| Stage | Run (dev; previous stage locked) | Decides | Read with |
+|---|---|---|---|
+| 0 | `evaluate` on the current config, and once with `--set k_final=50` | ceiling (`context_gold`) and re-ranking headroom | the printout |
+| 1 | `sweep chunk_tokens=150,250,400 embed_model=<bge-small>,<bge-base>,<MiniLM> search_method=dense rerank_on=false` (MiniLM×400 is skipped) | index | `compare --metric budget` |
+| 2 | `sweep search_method=dense,bm25,hybrid bm25_stem=true,false` (5 runs after pruning); optional `kinds=all,personal`, and `rrf_k=20,60` if hybrid wins | search | `compare --metric context` |
+| 3 | `sweep rerank_on=false,true k_candidates=20,30,50` | reranker, pool size | `compare_context` |
+| 3b | the stage-1 runner-up with the stage 2–3 winners | interaction check | `compare --metric context` |
+| 4 | only if the retrieval finalists differ in what the model reads (chunk size, reranker order): `--answers` on each, current LLM | retrieval lock | `compare --metric judge`, hand review |
+| 5 | answer-model candidates × two `k_final` values, on the one locked retrieval | LLM and `k_final` | `compare --metric judge`, hand review |
+| 6 | prompt, passage order, URL cleanup | generation | judge, hand review |
+| 7 | tools, then agent (§5.9) | | per category |
+| 8 | holdout, once, on the final one or two configurations | | |
+
+Stages 4 and 5 vary different things. Stage 4 holds the LLM fixed and varies retrieval. Stage 5 holds retrieval fixed and varies the LLM. Splitting them avoids a full cross product: 3 finalists × 3 models × 2 `k_final` values is 18 answer runs, roughly 18 hours. Stage 4 can be skipped when the finalists differ only in things the model cannot see, e.g. two embedders that retrieve the same chunks and tie on context recall: keep the cheaper one.
+
+Why the LLM comes after the retrieval lock and is chosen together with `k_final`: retrieval decides what can be answered at all, and context recall does not depend on the LLM. But the best `k_final` does (a bigger model copes with more passages), so those two are swept together.
+
+**Answer scoring before stage 4** (`judge.py`, code written). Stages 4–6 choose by answer quality, so the scorer must be trusted first. The phrase scorer is a lower bound that fails reworded answers (48% automatic against 60% by hand on 50 replies, README §7). Its bias also differs by model, since a terse, paraphrasing model loses more than a verbose one, which would distort an LLM comparison. How the judge works:
+- Local only (Ollama, §2): cloud-tagged and remote models are refused.
+- Reads the question, `expected_answer` (the free-form reference), the key phrases if any, and the reply, never the notes. Returns y/p/n plus a failure type, like the hand review.
+- `judge_model` in config (default `gemma4:12b`) must not be one of the answer models being compared, to avoid self-preference. Using it as judge rules it out as a stage-5 candidate.
+- Runs as a separate pass over `answers/<run_id>.csv`, or over a review sheet for older runs. Answer models still in memory are unloaded first, so only one model is resident.
+- Writes `judge_verdict`/`judge_ok` to the per-question file and `judge_acc` to `results.csv`, so `compare --metric judge` ranks answer runs with the same paired bootstrap.
+- Validate it before use with `review_answers summary --run <reviewed run>`. It should agree on nearly all clear cases and almost never mark y a reply you marked n.
+
+`key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
+
+**Rules.**
+- Change one stage at a time.
+- Run `check_embeddings.py` once on each new chunk size or model.
+- Do not edit questions after seeing scores (an edit also changes the question hash, which resets `compare`).
+- Do not look at the holdout until the end.
 
 ## 8. Execution steps
 
@@ -194,9 +251,10 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 | 5 | Generate with citation check (prototype) | done |
 | 6 | Write questions; save `evaluate.py`; add question-file hash | in progress |
 | 7 | Baseline run, go/no-go | next |
-| 8 | Experiments via `sweep.py` / `compare.py` | planned |
-| 9 | Reranker | planned |
-| 10 | Generation fixes (broad questions, passage order, URL cleanup, stricter NOT FOUND scoring) | planned |
+| 8 | Experiments via `sweep.py` / `compare.py`: redone top-down on the new dev set (§7 stages 0–3b) | in progress |
+| 9 | Reranker | done on the old set (off); re-tested in §7 stage 3 |
+| 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | code written; validate before stage 4 |
+| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–6) | planned |
 | 11 | Tools, phase A | planned |
 | 12 | Agent loop, phase B | planned |
 | 13 | Holdout run, write-up, README with a small synthetic notes set | planned |

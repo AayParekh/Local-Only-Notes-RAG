@@ -10,7 +10,7 @@ This README has two parts: **how to run it**, and **a timeline of how the system
 |---|---|
 | Ingest, chunk, embed, dense/BM25/hybrid search, cited answers | done |
 | Evaluation harness (retrieval, context recall, answer scoring, hand review) | done |
-| Retrieval configuration | locked: dense, bge-small, 150-token chunks, all kinds, no reranker |
+| Retrieval configuration | being redone top-down on the new dev set (`context.md` §7); previous lock: dense, bge-small, 150-token chunks, all kinds, no reranker |
 | Answer quality | in progress: the model is the bottleneck, not retrieval |
 | Holdout run, tools/agent loop, local web page | not started |
 
@@ -37,10 +37,15 @@ uv run python -m journal_rag.prep_questions    # clean + validate + split questi
 uv run python -m journal_rag.evaluate          # dev split, retrieval + context recall, logs a row to eval/results.csv
 uv run python -m journal_rag.evaluate --set k_final=12 --kinds personal
 uv run python -m journal_rag.sweep search_method=dense,hybrid k_final=5,8
+uv run python -m journal_rag.sweep chunk_tokens=150,250,400 --dry-run   # builds missing chunk files; drops no-op runs
 uv run python -m journal_rag.compare           # one row per configuration, ties tested by paired bootstrap (on recall@5)
+uv run python -m journal_rag.compare --metric budget   # context recall at equal tokens: use this across chunk sizes
 uv run python -m journal_rag.compare_context   # re-ranker runs vs their no-rerank baselines, on context recall
-caffeinate -i uv run python -m journal_rag.evaluate --answers    # slow (~17 min); needs Ollama and free memory
-uv run python -m journal_rag.review_answers init | summary | rescore
+uv run python -m journal_rag.compare --sizes   # disk per chunk_tokens x embed_model
+uv run python -m journal_rag.evaluate --answers    # slow (~17 min); needs Ollama and free memory; keeps the Mac awake
+uv run python -m journal_rag.judge             # local model grades the latest answers run against expected_answer
+uv run python -m journal_rag.compare --metric judge   # answer runs ranked by the judge
+uv run python -m journal_rag.review_answers init | summary | rescore   # summary also compares the judge with you
 uv run python -m journal_rag.evaluate --split holdout --confirm-holdout   # once, at the very end
 ```
 
@@ -69,7 +74,8 @@ Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DEC
 | `evaluate.py` | retrieval metrics, context recall, answer scoring, run logging |
 | `sweep.py`, `compare.py` | run a grid of settings; rank configurations by recall@5 with a significance test |
 | `compare_context.py` | does re-ranking help context recall? each reranked run against its matching baseline |
-| `review_answers.py` | your own verdicts on model replies, and how the automatic scorer compares |
+| `review_answers.py` | your own verdicts on model replies, and how the automatic scorer and the judge compare |
+| `judge.py` | a local model grades replies against your reference answers (y / p / n) |
 | `textnorm.py` | text matching rules shared by the scorer and the validator |
 
 ## Timeline

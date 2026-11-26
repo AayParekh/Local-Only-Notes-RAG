@@ -17,7 +17,9 @@ answer and the model's reply next to each other so you can judge in a spreadshee
 but only where the reply text is identical, so you only review replies that changed.
 
 The automatic score needs every key phrase to appear, so it marks correct but reworded replies wrong.
-`summary` shows how often it disagrees with you, which tells you how much to trust it.
+`summary` shows how often it disagrees with you, which tells you how much to trust it. If judge.py has graded the
+same run, `summary` also compares each judge model with you: a verdict table, how often it passes a reply you
+failed (the number that matters most), how often it fails one you passed, and the ids to look at.
 
 Privacy: the sheet holds question and reply text, so it stays in the private data folder and these
 commands print ids, counts and verdicts only.
@@ -41,9 +43,10 @@ FILL = ["verdict", "failure", "note"]
 
 def latest_answers_run():
     r = pd.read_csv(RESULTS_PATH, dtype=str, keep_default_na=False)
-    if "answer_acc" not in r.columns or not (r["answer_acc"] != "").any():
+    # n_answers, not answer_acc: a run of only judge-only questions has no phrase score
+    if "n_answers" not in r.columns or not (r["n_answers"] != "").any():
         sys.exit("no --answers run in eval/results.csv yet.")
-    return r[r["answer_acc"] != ""].iloc[-1]
+    return r[r["n_answers"] != ""].iloc[-1]
 
 
 def build_sheet(answers, questions):
@@ -52,7 +55,7 @@ def build_sheet(answers, questions):
     sheet = pd.DataFrame({
         "id": answers["id"],
         "category": answers["category"],
-        "auto": answers["correct"].map({True: "correct", False: "WRONG"}),
+        "auto": answers["correct"].map({True: "correct", False: "WRONG"}).fillna("no phrases"),   # judge-only rows
         "said_not_found": answers["answer"].fillna("").str.upper().str.contains("NOT FOUND").map({True: "yes", False: "no"}),
         "citations": answers["citations_ok"].map({True: "ok", False: "FLAGGED"}),
         "question": answers["id"].map(q["question"]),
@@ -148,7 +151,7 @@ def rescore(sheet):
     print(f"replies you passed (y) that fail even 'any | phrase' ({len(miss_any)}): {', '.join(miss_any)}")
 
 
-def summarize(sheet, questions=None):
+def summarize(sheet, questions=None, judges=None):
     s = sheet.copy()
     s["verdict"] = s["verdict"].str.strip().str.lower()
     done = s[s["verdict"].isin(VERDICTS)]
@@ -177,6 +180,48 @@ def summarize(sheet, questions=None):
     if len(bad):
         print("\nFAILURE TYPES (verdict p or n)")
         print(bad["failure"].str.strip().str.lower().replace("", "(blank)").value_counts().to_string())
+    for model, j in (judges or {}).items():
+        judge_vs_you(done, j, model)
+
+
+# KB:DECISION (§7) the judge is trusted for stages 4-6 only if it rarely passes what you failed (judge y, you n) and agrees
+# on most clear cases; this prints those counts and the ids to look at.
+def judge_vs_you(done, judged, model):
+    m = done[["id", "category", "verdict", "failure"]].merge(
+        judged[["id", "verdict", "failure"]].rename(columns={"verdict": "judge", "failure": "judge_failure"}), on="id")
+    m = m[m["judge"].isin(VERDICTS)]
+    if m.empty:
+        print(f"\nJUDGE {model}: no verdicts for the questions you reviewed")
+        return
+    print(f"\nJUDGE {model} vs YOURS ({len(m)} questions both judged; rows = judge, columns = you)")
+    print(pd.crosstab(m["judge"], m["verdict"]).reindex(index=list(VERDICTS), columns=list(VERDICTS), fill_value=0).to_string())
+    exact = (m["judge"] == m["verdict"]).mean()
+    both_y = ((m["judge"] == "y") == (m["verdict"] == "y")).mean()
+    print(f"  same verdict {exact:.0%}; same on right (y) vs not {both_y:.0%}"
+          f"   judge y {(m['judge'] == 'y').mean():.0%}, yours y {(m['verdict'] == 'y').mean():.0%}")
+    lenient = (m["judge"] == "y") & (m["verdict"] == "n")
+    strict = (m["judge"] == "n") & (m["verdict"] == "y")
+    off_by_one = (m["judge"] != m["verdict"]) & ~lenient & ~strict
+    for label, mask in (("too lenient (judge y, you n)", lenient), ("too strict (judge n, you y)", strict),
+                        ("one step off (y/p or p/n)", off_by_one)):
+        ids = m.loc[mask, "id"].tolist()
+        print(f"  {label}: {len(ids)}" + (f"  ({', '.join(ids)})" if ids else ""))
+    cats = m.assign(agree=m["judge"] == m["verdict"]).groupby("category")["agree"].agg(["size", "mean"])
+    print("  agreement by category: " + ", ".join(f"{c} {r['mean']:.0%} of {int(r['size'])}" for c, r in cats.iterrows()))
+    nf = m[(m["verdict"] != "y") & (m["judge"] != "y")]
+    if len(nf):
+        same_failure = (nf["failure"].str.strip().str.lower() == nf["judge_failure"]).mean()
+        print(f"  same failure type where both said p or n: {same_failure:.0%} of {len(nf)}")
+
+
+def load_judges(cfg, run_id):
+    """{judge model: its verdicts} for every judge.py file of this run."""
+    out = {}
+    for p in sorted((cfg["data_root"] / "answers").glob(f"{run_id}.judge.*.csv")):
+        j = pd.read_csv(p, dtype=str, keep_default_na=False)
+        if len(j):
+            out[j["judge_model"].iloc[0]] = j
+    return out
 
 
 def main():
@@ -200,13 +245,13 @@ def main():
             return rescore(pd.read_csv(path, dtype=str, keep_default_na=False))
         questions = pd.read_csv(cfg["questions_file"].with_name("questions_clean.csv"), dtype=str,
                                 keep_default_na=False, encoding="utf-8-sig")
-        return summarize(pd.read_csv(path, dtype=str, keep_default_na=False), questions)
+        return summarize(pd.read_csv(path, dtype=str, keep_default_na=False), questions, load_judges(cfg, run_id))
 
     per_run = cfg["data_root"] / "answers" / f"{run_id}.csv"
     src = per_run if per_run.exists() else cfg["data_root"] / "answers_last.csv"
     answers = pd.read_csv(src, keep_default_na=False)
-    for c in ("correct", "citations_ok"):
-        answers[c] = answers[c].astype(str).eq("True")
+    answers["citations_ok"] = answers["citations_ok"].astype(str).eq("True")
+    answers["correct"] = answers["correct"].astype(str).map(lambda s: {"True": True, "False": False}.get(s))   # "" -> None
     # KB:GOTCHA answers_last.csv is overwritten by every --answers run; check it is the run being reviewed
     if src.name == "answers_last.csv" and run is not None and len(answers) != int(float(run["n_answers"])):
         sys.exit("answers_last.csv does not match the latest answers run; pass --run for an older one.")

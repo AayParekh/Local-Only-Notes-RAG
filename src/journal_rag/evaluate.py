@@ -16,6 +16,8 @@ MRR is 1 / rank of the first gold note found (0 if none in the top 50), whatever
 Context recall (no model, answerable questions): the top k_final chunks are what generation would send; a question
 counts if every phrase of its expected_answer (split on |) appears in them. It tells "the answer never reached the
 model" from "the model ignored it", and set k_final=50 gives the most any re-ranking of the candidates could reach.
+It is also scored within a token budget (`context_budget` in config.yaml): the top chunks whose text fits in that
+many tokens. Use that one to compare chunk sizes, since at equal k_final bigger chunks simply send more text.
 It also reports how many questions have all their phrases in the gold notes' own text: when that is below 100%, some
 phrases are worded differently from the notes, and no retrieval change can raise context recall past that share.
 An `all` question with more than 5 gold notes cannot reach 100% recall@5, so it is left out of the
@@ -31,12 +33,15 @@ import json
 import sys
 
 import pandas as pd
-import yaml
 
 from journal_rag.config import (
+    apply_overrides,
+    chunks_path,
     git_commit,
+    keep_awake,
     load_config,
     LOGGED_KEYS,
+    model_disk_mb,
     PER_QUESTION_DIR,
     RESULTS_PATH,
 )
@@ -51,14 +56,6 @@ K_WIDE = (20, 50)       # cutoffs for questions whose gold set cannot fit in the
 K_MAX = max(K_WIDE)     # notes scored per question (spec: top 50 candidates)
 NEEDS = ("any", "all")
 REQUIRED_COLS = ["id", "question", "category", "answer_note_ids", "split", "needs"]
-
-
-def apply_overrides(cfg, pairs):
-    for pair in pairs:
-        key, sep, value = pair.partition("=")
-        if not sep or key not in cfg:
-            sys.exit(f"--set {pair!r}: expected key=value with a key from config.yaml")
-        cfg[key] = yaml.safe_load(value)   # same typing as config.yaml: true, 400, hybrid, ...
 
 
 def load_questions(path, original):
@@ -115,32 +112,70 @@ def phrases_of(r):
     return [k for k in raw.split(KEY_SEP) if k.strip()]
 
 
+def text_tokens(model, chunks):
+    """Token count of each chunk's `text` (what generation sends: no title, no special tokens), by chunk row."""
+    # KB:LIMIT counted with the embedder's tokenizer, not the LLM's; a proxy, but the same proxy for every chunk size.
+    ids = model.tokenizer(chunks["text"].tolist(), add_special_tokens=False)["input_ids"]
+    return [len(x) for x in ids]
+
+
+def within_budget(hits, n_tok, budget):
+    """The leading hits whose text fits in `budget` tokens together; always at least one."""
+    out, used = [], 0
+    for i, _ in hits:
+        if out and used + n_tok[i] > budget:
+            break
+        out.append(i)
+        used += n_tok[i]
+    return out
+
+
 def score_context(q, cfg, model, chunks, vecs, kinds):
-    """Per answerable question: are the expected phrases in the k_final chunks generation would send?"""
+    """Per answerable question: are the expected phrases in what generation would send? Scored on the top k_final
+    chunks (what generate.py sends) and on the top chunks that fit in context_budget tokens."""
+    # KB:DECISION the budget score is for comparing chunk sizes: at equal k_final, 400-token chunks send ~2.7x the text of
+    # 150-token ones and win context recall by volume alone. At equal tokens the comparison is about where the answer sits.
+    n_tok = text_tokens(model, chunks)
     rows = []
     for r in q[q["category"] != UNANSWERABLE].itertuples():
         keys = phrases_of(r)
-        hits = search(r.question, cfg, model, chunks, vecs, top_k=cfg["k_final"], kinds=kinds, collapse=False)
-        sent = "\n\n".join(chunks.at[i, "text"] for i, _ in hits)
+        # one search serves both cuts: each is a prefix of the same ranked list (top_k only truncates it)
+        hits = search(r.question, cfg, model, chunks, vecs, top_k=max(cfg["k_final"], K_MAX), kinds=kinds, collapse=False)
+        sent = "\n\n".join(chunks.at[i, "text"] for i, _ in hits[:cfg["k_final"]])
+        fit = within_budget(hits, n_tok, cfg["context_budget"])
+        sent_b = "\n\n".join(chunks.at[i, "text"] for i in fit)
         found = [phrase_in(k, sent) for k in keys]
         gold = [n for n in r.answer_note_ids.split(";") if n]
         gold_text = "\n\n".join(chunks.loc[chunks["note_id"].isin(gold), "text"])
-        rows.append(dict(id=r.id, category=r.category, ctx_all=float(all(found)) if keys else float("nan"),
-                         ctx_cov=sum(found) / len(keys) if keys else float("nan"),
-                         gold_all=float(all(phrase_in(k, gold_text) for k in keys)) if keys else float("nan")))
+        nan = float("nan")
+        rows.append(dict(id=r.id, category=r.category, ctx_all=float(all(found)) if keys else nan,
+                         ctx_cov=sum(found) / len(keys) if keys else nan,
+                         ctx_budget=float(all(phrase_in(k, sent_b) for k in keys)) if keys else nan,
+                         budget_chunks=len(fit),
+                         gold_all=float(all(phrase_in(k, gold_text) for k in keys)) if keys else nan))
     return pd.DataFrame(rows)
 
 
+# True / False, or None for a judge-only question (answerable, no key phrases): only judge.py can score it.
+# KB:DECISION (§5.7) judge-only questions test answers the notes never state word for word (inferred, summarised,
+# paraphrased); the phrase score and context recall skip them, recall@5 still counts them.
 def answer_ok(reply, category, keys):
     not_found = "NOT FOUND" in reply.upper()
     if category == UNANSWERABLE:
         return not_found
+    if not keys:
+        return None
     return not not_found and all(phrase_in(k, reply) for k in keys)
+
+
+def as_float(flags):
+    """True / False / None (or the strings evaluate writes) as 1.0 / 0.0 / NaN, so means skip unscored rows."""
+    return flags.map({True: 1.0, False: 0.0, "True": 1.0, "False": 0.0}).astype(float)
 
 
 def run_signature(cfg, args, q_hash):
     """Everything that makes two answer runs comparable; --resume refuses to continue a run where any of it differs."""
-    return {**{k: cfg[k] for k in LOGGED_KEYS}, "llm_model": cfg["llm_model"], "answer_token_cap": ANSWER_TOKEN_CAP,
+    return {**{k: cfg[k] for k in LOGGED_KEYS}, "answer_token_cap": ANSWER_TOKEN_CAP,
             "prompt_sha": hashlib.sha256(SYSTEM.encode()).hexdigest()[:12],
             "kinds": args.kinds or "all", "split": args.split, "questions_sha": q_hash}
 
@@ -160,15 +195,17 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
                      f"fix the cause (see README: free memory, is Ollama running?), then continue with:  --answers --resume {run_id}")
         ok = answer_ok(reply, r.category, phrases_of(r))
         cut = any(p.startswith(CUT_OFF) for p in problems)
-        print(f"  {r.id:<8}{'correct' if ok else 'WRONG':<9}citations {'ok' if not problems else 'FLAGGED'}"
+        verdict = "judge" if ok is None else ("correct" if ok else "WRONG")
+        print(f"  {r.id:<8}{verdict:<9}citations {'ok' if not problems else 'FLAGGED'}"
               + ("  (reply cut off at the token cap)" if cut else ""))
         row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
                                  citations_ok=not problems, truncated=cut, answer=reply)])
         row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
         done.append(r.id)
     ans = pd.read_csv(partial, dtype=str, keep_default_na=False)
-    for c in ("correct", "citations_ok", "truncated"):
+    for c in ("citations_ok", "truncated"):
         ans[c] = ans[c].eq("True")
+    ans["correct"] = ans["correct"].map(lambda s: {"True": True, "False": False}.get(s))   # "" (judge-only) -> None
     return ans.set_index("id").loc[q["id"]].reset_index()[["id", "category", "split", "correct", "citations_ok", "truncated", "answer"]]
 
 
@@ -223,6 +260,14 @@ def main():
     print("config    : " + ", ".join(f"{k}={cfg[k]}" for k in LOGGED_KEYS)
           + f", kinds={'+'.join(args.kinds) if args.kinds else 'all'}")
     model, chunks, vecs = load_index(cfg)
+    if args.answers:
+        keep_awake()   # an answer run takes tens of minutes; idle sleep would stall it
+    # KB:SPEC (§5.8) index size on disk, logged so compare --sizes can show each chunk_tokens x embed_model
+    model_mb = model_disk_mb(cfg["embed_model"])
+    sizes = dict(n_chunks=len(chunks), embed_dim=vecs.shape[1], vectors_mb=vecs.nbytes / 1e6,
+                 chunks_mb=chunks_path(cfg).stat().st_size / 1e6, model_mb=model_mb)
+    print(f"index     : {len(chunks)} chunks x {vecs.shape[1]} dims; vectors {sizes['vectors_mb']:.1f} MB, "
+          f"chunks file {sizes['chunks_mb']:.1f} MB, model {'?' if model_mb is None else f'{model_mb:.0f}'} MB on disk")
 
     ret = score_retrieval(q, cfg, model, chunks, vecs, args.kinds)
     ret.to_csv(cfg["data_root"] / "last_run.csv", index=False)
@@ -244,6 +289,8 @@ def main():
     print(f"\nCONTEXT (the top {cfg['k_final']} chunks generation would send; expected_answer phrases found in them)")
     print(f"  all phrases present  {fmt(ctx['ctx_all'].mean())}   over {ctx['ctx_all'].notna().sum()} questions")
     print(f"  phrases found (mean) {fmt(ctx['ctx_cov'].mean())}")
+    print(f"  within {cfg['context_budget']} tokens  {fmt(ctx['ctx_budget'].mean())}   "
+          f"(mean {ctx['budget_chunks'].mean():.1f} chunks; compare chunk sizes on this)")
     print(f"  all phrases in the gold notes themselves {fmt(ctx['gold_all'].mean())}   (the most context recall can reach)")
     print(f"\n  {'category':<13}{'n':>3}  recall@{K_HEADLINE}     MRR  context")
     for c in r5:
@@ -269,14 +316,15 @@ def main():
                split=args.split, kinds="+".join(args.kinds) if args.kinds else "all",
                **{k: cfg[k] for k in LOGGED_KEYS}, questions_sha=q_hash, n_questions=len(q),
                n_retrieval=len(ret), **{f"recall{K_HEADLINE}": ret.loc[normal, f"recall{K_HEADLINE}"].mean()},
-               n_recall5=int(normal.sum()), mrr=ret["mrr"].mean(), n_capped=len(capped))
+               n_recall5=int(normal.sum()), mrr=ret["mrr"].mean(), n_capped=len(capped), **sizes)
     for k in K_WIDE:
         row[f"capped_recall{k}"] = capped[f"recall{k}"].mean() if len(capped) else None
     for c in r5:
         row[f"recall{K_HEADLINE}_{c}"] = r5[c]
         row[f"mrr_{c}"] = mrr[c]
     row.update(context_all=ctx["ctx_all"].mean(), context_cov=ctx["ctx_cov"].mean(), context_gold=ctx["gold_all"].mean(),
-               n_context=int(ctx["ctx_all"].notna().sum()))
+               n_context=int(ctx["ctx_all"].notna().sum()), context_budget=cfg["context_budget"],
+               context_budget_all=ctx["ctx_budget"].mean(), budget_chunks=ctx["budget_chunks"].mean())
 
     if args.answers:
         print(f"\nANSWERS ({len(q)} questions, ~20 s each; run {run_id}, saved after every question)")
@@ -299,21 +347,24 @@ def main():
         ans.to_csv(cfg["data_root"] / "answers" / f"{run_id}.csv", index=False)
         partial.unlink()
         sig_path.unlink()
-        acc = by_category(ans, "correct")
+        scored = ans.assign(correct=as_float(ans["correct"]))   # judge-only questions are NaN and left out of the means
+        acc = by_category(scored, "correct")
+        n_judge_only = int(scored["correct"].isna().sum())
         # KB:LIMIT (§5.7) upper bound: a hedged reply that contains the key phrases still counts, and any reply
-        # containing NOT FOUND passes an unanswerable question. Read answers_last.csv yourself.
-        print(f"\n  answer accuracy {fmt(ans['correct'].mean())} over {len(ans)}; "
-              f"citation check passed {fmt(ans['citations_ok'].mean())}")
+        # containing NOT FOUND passes an unanswerable question. Read answers_last.csv yourself, or run judge.py.
+        print(f"\n  answer accuracy (key phrases) {fmt(scored['correct'].mean())} over {len(ans) - n_judge_only}; "
+              f"citation check passed {fmt(ans['citations_ok'].mean())}"
+              + (f"; {n_judge_only} judge-only question(s) left for judge.py" if n_judge_only else ""))
         if ans["truncated"].any():   # also counted in the citation check; listed because a cut-off reply is not a fair test
             print(f"  cut off at the {ANSWER_TOKEN_CAP}-token cap: {', '.join(ans.loc[ans['truncated'], 'id'])}")
         for c, v in acc.items():
             print(f"  {c:<13}{(ans['category'] == c).sum():>3}  {fmt(v)}")
-        row.update(answer_acc=ans["correct"].mean(), citations_ok=ans["citations_ok"].mean(), n_answers=len(ans),
+        row.update(answer_acc=scored["correct"].mean(), citations_ok=ans["citations_ok"].mean(), n_answers=len(ans),
                    **{f"answer_acc_{c}": v for c, v in acc.items()})
 
     # KB:PRIVACY ids and numbers only, so this file is safe to commit. `counted` = in the recall@5 average (see ceiling rule above).
     per_q = ret[["id", "category", f"recall{K_HEADLINE}", "mrr"]].assign(counted=normal)
-    per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov", "gold_all"]], on="id", how="left")
+    per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov", "ctx_budget", "budget_chunks", "gold_all"]], on="id", how="left")
     if args.answers:
         per_q = per_q.merge(ans[["id", "correct"]], on="id", how="outer")   # answers also cover unanswerable questions
     if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name

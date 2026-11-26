@@ -1,9 +1,23 @@
+"""chunk.py - split notes.parquet into chunks_<tokens>_<overlap>_<header>.parquet (spec §5.2).
+
+    HF_HUB_OFFLINE=1 uv run python -m journal_rag.chunk                          # settings from config.yaml
+    HF_HUB_OFFLINE=1 uv run python -m journal_rag.chunk --set chunk_tokens=250   # one-off, config.yaml untouched
+
+sweep.py calls it with --set for any chunk setting that has no chunks file yet. Prints counts and ids only.
+"""
+import argparse
 import re
 
 import pandas as pd
 from transformers import AutoTokenizer
 
-from journal_rag.config import chunks_path, load_config
+from journal_rag.config import (
+    apply_overrides,
+    chunks_path,
+    DEFAULT_MAX_TOKENS,
+    load_config,
+    MODEL_MAX_TOKENS,
+)
 
 # KB:GOTCHA also imported by check_embeddings.py; keep one definition.
 SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
@@ -40,7 +54,7 @@ def split_to_units(text, limit, n_tokens, tok):
 # but the overlap parameter ensures that each chunk shares some units with the previous chunk.
 # KB:SPEC (§5.2) overlap is whole trailing units (paragraphs/lines/sentences) up to `overlap` tokens, never a mid-unit cut.
 # KB:LIMIT (§5.2) very short chunks (~11 tokens) can match too easily; URL/image/table-heavy chunks embed poorly.
-# KB:TODO (§5.2) `--set key=value` to change chunk size per run; URL/image-link cleanup as an experiment.
+# KB:TODO (§5.2) URL/image-link cleanup as an experiment.
 def pack(units, budget, overlap, n_tokens):
     items = [(u, n_tokens(u)) for u in units]
     chunks, cur = [], []
@@ -64,10 +78,15 @@ def pack(units, budget, overlap, n_tokens):
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="override a config.yaml key for this run (repeatable)")
+    args = ap.parse_args()
     cfg = load_config()
+    apply_overrides(cfg, args.set)
     tok = AutoTokenizer.from_pretrained(cfg["embed_model"])
     # KB:SPEC (§5.2, §9) token counts use the embedder's own tokenizer; the assert below guards against silent truncation.
-    max_len = min(tok.model_max_length, 512)
+    max_len = min(tok.model_max_length, MODEL_MAX_TOKENS.get(cfg["embed_model"], DEFAULT_MAX_TOKENS))
     tok.model_max_length = 10**9  # silence the "too long" warning
 
     def n_tokens(text):

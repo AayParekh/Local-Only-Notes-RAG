@@ -5,6 +5,7 @@ questions_file: "~/Documents/journal-data/eval/questions.csv"   # optional; defa
 # models
 embed_model: "BAAI/bge-small-en-v1.5"
 llm_model: "qwen3.5:4b"
+judge_model: "gemma4:12b"   # KB:DECISION (§7) judge.py grades answers with it; must not be a candidate answer model
 
 # chunking
 chunk_tokens: 150
@@ -18,3 +19,4 @@ k_candidates: 50
 rrf_k: 60
 rerank_on: false          # KB:SPEC (§5.5) cross-encoder re-ranks the k_candidates, keeps k_final; first use downloads the model
 k_final: 8
+context_budget: 1200      # KB:DECISION (§5.7) tokens of chunk text for evaluate's budget context metric; ~150 x 8. Not used by generation
