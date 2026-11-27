@@ -48,6 +48,7 @@ from journal_rag.config import (
 from journal_rag.embed import load_index
 from journal_rag.generate import answer_question, ANSWER_TOKEN_CAP, CUT_OFF, SYSTEM
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
+from journal_rag.scoring import answer_ok
 from journal_rag.search import search
 from journal_rag.textnorm import phrase_in
 
@@ -154,18 +155,6 @@ def score_context(q, cfg, model, chunks, vecs, kinds):
                          budget_chunks=len(fit),
                          gold_all=float(all(phrase_in(k, gold_text) for k in keys)) if keys else nan))
     return pd.DataFrame(rows)
-
-
-# True / False, or None for a judge-only question (answerable, no key phrases): only judge.py can score it.
-# KB:DECISION (§5.7) judge-only questions test answers the notes never state word for word (inferred, summarised,
-# paraphrased); the phrase score and context recall skip them, recall@5 still counts them.
-def answer_ok(reply, category, keys):
-    not_found = "NOT FOUND" in reply.upper()
-    if category == UNANSWERABLE:
-        return not_found
-    if not keys:
-        return None
-    return not not_found and all(phrase_in(k, reply) for k in keys)
 
 
 def as_float(flags):

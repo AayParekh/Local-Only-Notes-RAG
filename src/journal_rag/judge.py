@@ -9,6 +9,8 @@ For each reply the judge sees the question, your expected_answer (the free-form 
 question has any, and the reply. Never the notes: it grades against your reference, the way you review. It returns the
 same verdicts as the hand review (y right, p partly right, n wrong; for unanswerable questions y = correctly declined),
 a failure type and a short reason. Judge-only questions (no key phrases) are scored here and nowhere else.
+One case is decided in code without asking the model: a plain decline (NOT FOUND, no passage cited) to an answerable
+question is n / not_found, because the model sometimes passed those.
 
 Replies come from <data>/answers/<run_id>.csv, or, for runs older than per-run answer files, from your review sheet
 <data>/eval/reviews/<run_id>_reviewed.csv. Verdicts are saved after every reply to
@@ -16,7 +18,9 @@ Replies come from <data>/answers/<run_id>.csv, or, for runs older than per-run a
 eval/per_question/<run_id>.csv gets `judge_verdict` and `judge_ok`, and the run's row in eval/results.csv gets
 `judge_acc` (share of y), `judge_yp` (y or p), `n_judged` and `judge_model`, so `compare --metric judge` can rank runs.
 
-Trust it only after `review_answers summary` shows it agrees with you on runs you reviewed by hand. Do not use an
+Trust it only after `review_answers summary` shows it agrees with you on runs you reviewed by hand.
+KB:LIMIT on run 20261017T222108 gemma4:12b drew the p/n line differently from the owner (n for partly right replies,
+e.g. q19, q31), so use it as a right / not-right grader: judge_acc (y share) only, not judge_yp or its failure types. Do not use an
 answer model as its own judge (models tend to prefer their own replies).
 
 Privacy: local Ollama models only (cloud-tagged or remote ones are refused). Reasons can quote the reply, so the
@@ -68,7 +72,8 @@ SCHEMA = {"type": "object", "properties": {
     "failure": {"type": "string", "enum": ["", *FAILURES]},
     "reason": {"type": "string"},
 }, "required": ["verdict", "failure", "reason"]}
-PROMPT_SHA = hashlib.sha256((SYSTEM + json.dumps(SCHEMA)).encode()).hexdigest()[:12]
+RULES_VERSION = "declined-v1"   # bump when a code rule below changes, so saved verdicts are not mixed with new ones
+PROMPT_SHA = hashlib.sha256((SYSTEM + json.dumps(SCHEMA) + RULES_VERSION).encode()).hexdigest()[:12]
 
 
 def slug(model):
@@ -91,8 +96,18 @@ def user_message(q, reply):
     return f"QUESTION: {q['question']}\nREFERENCE ANSWER: {ref}\nREPLY: {reply}"
 
 
+def declined(reply):
+    """A plain decline: NOT FOUND and no passage cited (the test generate.check_citations uses). A partial answer
+    with citations that says NOT FOUND for the rest is not one; the model grades that (usually p)."""
+    return "NOT FOUND" in reply.upper() and not re.search(r"\[\d+\]", reply)
+
+
 def grade(client, model, q, reply, state):
     """(verdict, failure, reason); verdict "" after ATTEMPTS replies that do not parse."""
+    # KB:DECISION (§7) decided in code, not by the model: on run 20261017T222108 gemma4:12b passed 2 plain NOT FOUND
+    # replies to answerable questions (q45 y, q52), against the rubric in its own prompt.
+    if q["category"] != UNANSWERABLE and declined(reply):
+        return "n", "not_found", "rule: declined although the reference has an answer"
     for _ in range(ATTEMPTS):
         raw = ask(client, model, SYSTEM, user_message(q, reply), state, schema=SCHEMA, temperature=TEMPERATURE)
         try:

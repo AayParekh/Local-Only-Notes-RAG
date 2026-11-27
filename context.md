@@ -230,6 +230,20 @@ Why the LLM comes after the retrieval lock and is chosen together with `k_final`
 - Runs as a separate pass over `answers/<run_id>.csv`, or over a review sheet for older runs. Answer models still in memory are unloaded first, so only one model is resident.
 - Writes `judge_verdict`/`judge_ok` to the per-question file and `judge_acc` to `results.csv`, so `compare --metric judge` ranks answer runs with the same paired bootstrap.
 - Validate it before use with `review_answers summary --run <reviewed run>`. It should agree on nearly all clear cases and almost never mark y a reply you marked n.
+- First validation (gemma4:12b, run `20261017T222108`, 50 replies). Of 21 disagreements:
+  - the judge was right on 9;
+  - it gave credit to 2 plain NOT FOUND replies (now decided in code instead);
+  - it called 2 partly right replies n;
+  - 2 more were judge errors;
+  - 3 were stale (the question had been edited since the review) and 3 were ambiguous.
+  
+  So it is used as a right / not-right grader only (`judge_acc`); its p/n split and failure types are not used for decisions. `review_answers judge-check` puts you, the judge and the phrase score side by side, records who is right per disagreement, and reports whether triage (review only where judge and phrase score disagree) is needed.
+- Result after the NOT FOUND rule, scored against the owner's final verdicts on 48 replies (2 stale left out):
+  - judge alone: right 100%, 0 false passes, 0 false fails;
+  - phrase score alone: right 92%, 3 false passes, 1 false fail;
+  - triage: no better than the judge alone, at the cost of 4 extra reviews.
+  
+  **Decision: the judge alone, no triage.** Two caveats. The owner sided with the judge on 11 of 17 disagreements after reading its reasons, so 100% is optimistic. And two of its verdicts changed between runs at temperature 0. Still due on the first new-dev-set answer run: a blind check (review 20–30 replies before seeing the judge's verdicts), and running the judge twice to count changed verdicts. It was re-judged with the judge's reasons visible, so a blind check on fresh replies is still due.
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 

@@ -46,6 +46,7 @@ uv run python -m journal_rag.evaluate --answers    # slow (~17 min); needs Ollam
 uv run python -m journal_rag.judge             # local model grades the latest answers run against expected_answer
 uv run python -m journal_rag.compare --metric judge   # answer runs ranked by the judge
 uv run python -m journal_rag.review_answers init | summary | rescore   # summary also compares the judge with you
+uv run python -m journal_rag.review_answers judge-check --run RUN_ID   # sheet: you vs judge vs phrase score, who is right
 uv run python -m journal_rag.evaluate --split holdout --confirm-holdout   # once, at the very end
 ```
 

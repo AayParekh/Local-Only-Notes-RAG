@@ -21,7 +21,18 @@ The automatic score needs every key phrase to appear, so it marks correct but re
 same run, `summary` also compares each judge model with you: a verdict table, how often it passes a reply you
 failed (the number that matters most), how often it fails one you passed, and the ids to look at.
 
-Privacy: the sheet holds question and reply text, so it stays in the private data folder and these
+    uv run python -m journal_rag.review_answers judge-check --run 20261017T222108   # you vs the judge, row by row
+
+`judge-check` writes <data>/eval/reviews/<run_id>_judge_check.csv: per reply your verdict, the judge's, its reason, the
+phrase score, and the current question, expected_answer and key phrases (`changed` says if they were edited since
+the run; disagreements first). Fill in, on the rows where agree = no:
+    who_is_right   me | judge | both (either is fine) | neither | unsure | stale (question changed; leave it out)
+    right_verdict  y / p / n, only when neither of you was right, or to override
+    note           anything (never printed)
+Re-running keeps your entries and prints how the judge alone, the phrase score alone, and triage (review only where
+those two disagree) would have scored right / not right against your final verdicts: false passes, false fails, ids.
+
+Privacy: the sheets hold question and reply text, so they stay in the private data folder and these
 commands print ids, counts and verdicts only.
 """
 import argparse
@@ -33,6 +44,7 @@ import snowballstemmer
 
 from journal_rag.config import load_config, RESULTS_PATH
 from journal_rag.prep_questions import KEY_SEP
+from journal_rag.scoring import answer_ok, split_phrases
 from journal_rag.textnorm import phrase_in
 
 _stemmer = snowballstemmer.stemmer("english")
@@ -214,6 +226,113 @@ def judge_vs_you(done, judged, model):
         print(f"  same failure type where both said p or n: {same_failure:.0%} of {len(nf)}")
 
 
+# ---- judge-check: you vs the judge, one row per reply, and what each scoring scheme would have got wrong ----------
+CHECK_FILL = ["who_is_right", "right_verdict", "note"]
+WHO = ("me", "judge", "both", "neither", "unsure", "stale")
+PHRASE = {True: "correct", False: "WRONG", None: "no phrases"}
+
+
+def judge_check_sheet(review, judged, questions):
+    """Your verdict, the judge's and the phrase score next to the current question, reference and reply.
+    Disagreements first. Old sheets may lack question/expected columns; the current question file fills them."""
+    q, j = questions.set_index("id"), judged.set_index("id")
+    rows = []
+    for r in review.to_dict("records"):
+        if r["id"] not in j.index:
+            continue
+        cur = q.loc[r["id"]].to_dict() if r["id"] in q.index else {}
+        then_q, then_e = r.get("question", ""), r.get("expected", "")
+        now_q, now_e = cur.get("question", ""), cur.get("expected_answer", "")
+        keys = split_phrases(cur["key_phrases"]) if "key_phrases" in cur else split_phrases(now_e or then_e)
+        mine, theirs = r["verdict"].strip().lower(), j.at[r["id"], "verdict"]
+        changed = ("removed from the question file" if not cur else
+                   ", ".join(n for n, a, b in (("question", then_q, now_q), ("expected_answer", then_e, now_e))
+                             if a.strip() and a.strip() != b.strip()))
+        rows.append(dict(id=r["id"], category=r["category"], agree="yes" if mine == theirs else "no", changed=changed,
+                         your_verdict=mine, judge_verdict=theirs,
+                         phrase_score=PHRASE[answer_ok(r["answer"], r["category"], keys)],
+                         question=now_q or then_q, expected_answer=now_e or then_e, key_phrases=cur.get("key_phrases", ""),
+                         answer=r["answer"], judge_reason=j.at[r["id"], "reason"],
+                         your_failure=r.get("failure", ""), judge_failure=j.at[r["id"], "failure"]))
+    sheet = pd.DataFrame(rows)
+    for c in CHECK_FILL:
+        sheet[c] = ""
+    return sheet.sort_values("agree", kind="stable")   # "no" sorts before "yes"
+
+
+def keep_entries(sheet, old):
+    """Carry your who_is_right / right_verdict / note over from the previous sheet. If the judge's verdict changed
+    since (judge.py --redo), `recheck` says so: your entry may no longer apply."""
+    old = old.set_index("id")
+    sheet["recheck"] = ""
+    for i, r in sheet.iterrows():
+        if r["id"] in old.index:
+            for c in CHECK_FILL:
+                sheet.at[i, c] = old.at[r["id"], c]
+            if old.at[r["id"], "who_is_right"].strip() and old.at[r["id"], "judge_verdict"] != r["judge_verdict"]:
+                sheet.at[i, "recheck"] = f"judge was {old.at[r['id'], 'judge_verdict']} when you filled this"
+    return sheet
+
+
+def who_of(cell):
+    """The who_is_right word, read from the start of the cell so a note can follow it ("judge, misses item 2")."""
+    m = re.match(r"\s*([A-Za-z]+)", str(cell))
+    word = m.group(1).lower() if m else ""
+    return word if word in WHO else ""
+
+
+def truth(r):
+    """The verdict to score against: yours where you agree; on a disagreement, right_verdict if given, else the side
+    you picked. None where it cannot be told (both, unsure, stale, neither without right_verdict, blank)."""
+    if r["agree"] == "yes":
+        return r["your_verdict"]
+    if r["right_verdict"].strip().lower() in VERDICTS:
+        return r["right_verdict"].strip().lower()
+    return {"me": r["your_verdict"], "judge": r["judge_verdict"]}.get(who_of(r["who_is_right"]))
+
+
+def judge_check_report(sheet):
+    """Counts and ids only. Right = y; the scores the plan ranks by count y only (§7)."""
+    s = sheet[sheet["your_verdict"].isin(VERDICTS) & sheet["judge_verdict"].isin(VERDICTS)].copy()
+    dis = s[s["agree"] == "no"]
+    who = dis["who_is_right"].map(who_of)
+    blank = dis["who_is_right"].str.strip() == ""
+    unread = ~blank & (who == "")
+    print(f"{len(s)} replies, {len(dis)} disagreements; who_is_right read on {who.isin(WHO).sum()}"
+          + (f"\n  still blank: {', '.join(dis.loc[blank, 'id'])}" if blank.any() else "")
+          + (f"\n  not understood (start the cell with {' / '.join(WHO)}): {', '.join(dis.loc[unread, 'id'])}"
+             if unread.any() else ""))
+    if who.isin(WHO).any():
+        print("  " + ", ".join(f"{w} {int((who == w).sum())}" for w in WHO if (who == w).any()))
+    if (s["recheck"] != "").any():
+        print(f"  judge verdict changed since you filled: {', '.join(s.loc[s['recheck'] != '', 'id'])}")
+    s["truth"] = s.apply(truth, axis=1)
+    d = s[s["truth"].isin(VERDICTS)]
+    left_out = s.loc[~s["truth"].isin(VERDICTS), "id"].tolist()
+    print(f"\nRIGHT (y) vs NOT, scored against your final verdicts on {len(d)} replies"
+          + (f"; left out (both/unsure/stale/blank): {', '.join(left_out)}" if left_out else ""))
+    right = d["truth"] == "y"
+    judge_y = d["judge_verdict"] == "y"
+    has_phrase = d["phrase_score"] != "no phrases"
+    phrase_y = d["phrase_score"] == "correct"
+    # triage: accept where judge and phrase score agree; review where they disagree, and judge-only rows the judge passes
+    review = (has_phrase & (judge_y != phrase_y)) | (~has_phrase & judge_y)
+    triage_y = judge_y.where(~review, right)   # reviewed rows get your verdict
+    every = pd.Series(True, index=d.index)
+    for name, call, scope in (("judge alone", judge_y, every), ("phrase score alone", phrase_y, has_phrase),
+                              ("triage", triage_y, every)):
+        if not scope.any():
+            continue
+        c, t, ids = call[scope], right[scope], d.loc[scope, "id"]
+        fp, ff = ids[c & ~t].tolist(), ids[~c & t].tolist()
+        print(f"  {name:<19} right {(c == t).mean():5.0%} of {int(scope.sum())}   false pass {len(fp)}"
+              + (f" ({', '.join(fp)})" if fp else "") + f"   false fail {len(ff)}" + (f" ({', '.join(ff)})" if ff else ""))
+    print(f"  triage asks you to review {int(review.sum())} of {len(d)} replies "
+          f"(judge and phrase score disagree, or a judge-only question the judge passes)")
+    if (~has_phrase).any():
+        print(f"  phrase score has no opinion on {int((~has_phrase).sum())} judge-only question(s)")
+
+
 def load_judges(cfg, run_id):
     """{judge model: its verdicts} for every judge.py file of this run."""
     out = {}
@@ -226,9 +345,10 @@ def load_judges(cfg, run_id):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["init", "summary", "rescore"])
+    ap.add_argument("action", choices=["init", "summary", "rescore", "judge-check"])
     ap.add_argument("--run", help="run_id (default: the latest run that has answers)")
     ap.add_argument("--carry-from", metavar="RUN_ID", help="init: reuse verdicts from this run's sheet where the reply is unchanged")
+    ap.add_argument("--model", help="judge-check: which judge's verdicts (default: judge_model in config.yaml)")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -237,6 +357,23 @@ def main():
     if not run_id:
         sys.exit("that run has no run_id (it predates per-run files); re-run evaluate --answers.")
     path = cfg["data_root"] / "eval" / "reviews" / f"{run_id}_reviewed.csv"
+
+    if args.action == "judge-check":
+        if not path.exists():
+            sys.exit(f"{path.name} not found: review the run first (init, then fill verdicts).")
+        judges = load_judges(cfg, run_id)
+        model = args.model or cfg.get("judge_model")
+        if model not in judges:
+            sys.exit(f"no verdicts from {model} for run {run_id} (found: {', '.join(judges) or 'none'}); run judge.py first.")
+        questions = pd.read_csv(cfg["questions_file"].with_name("questions_clean.csv"), dtype=str,
+                                keep_default_na=False, encoding="utf-8-sig")
+        sheet = judge_check_sheet(pd.read_csv(path, dtype=str, keep_default_na=False), judges[model], questions)
+        out = path.with_name(f"{run_id}_judge_check.csv")
+        sheet = keep_entries(sheet, pd.read_csv(out, dtype=str, keep_default_na=False)) if out.exists() \
+            else sheet.assign(recheck="")
+        sheet.to_csv(out, index=False)
+        print(f"judge check sheet ({model}): {out}\n")
+        return judge_check_report(sheet)
 
     if args.action in ("summary", "rescore"):
         if not path.exists():
