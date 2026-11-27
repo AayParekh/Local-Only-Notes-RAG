@@ -22,6 +22,9 @@ Trust it only after `review_answers summary` shows it agrees with you on runs yo
 KB:LIMIT on run 20261017T222108 gemma4:12b drew the p/n line differently from the owner (n for partly right replies,
 e.g. q19, q31), so use it as a right / not-right grader: judge_acc (y share) only, not judge_yp or its failure types. Do not use an
 answer model as its own judge (models tend to prefer their own replies).
+KB:LIMIT the judge never sees the notes, so an extra list item that is not in the reference cannot be told apart from a
+valid item the reference left out (the owner's review of run 20261126T223101 found replies that invented items).
+Only a reference marked as the complete list lets it treat extras as wrong.
 
 Privacy: local Ollama models only (cloud-tagged or remote ones are refused). Reasons can quote the reply, so the
 verdict file stays in the private data folder; the terminal and the repo files get ids, verdicts and counts only.
