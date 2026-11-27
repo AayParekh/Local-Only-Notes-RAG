@@ -16,7 +16,8 @@ the reply, and, unless --blind, up to three scores:
 `right` is the share of C over the samples that have a verdict, i.e. judge_acc for the judge (y share; P counts as not
 right, as in compare --metric judge). Record your own verdicts in the review sheet (`review_answers init`), not here.
 
---blind leaves all three out, so you can review before seeing any verdict. --sample N picks N replies at random
+--blind leaves all three out, so you can review before seeing any verdict; a `reply` score takes their place, whose
+value is the category, so the sample list still shows each reply in its Answer column. --sample N picks N replies at random
 (--seed, default 0, so the same N gives the same ids) and prints their ids; build the full log after your review.
 
 Privacy: the log holds question, reference and reply text, so it goes to <data>/inspect_logs (the private folder);
@@ -79,9 +80,21 @@ def table_scorer(name, table, missing):
     @scorer(metrics=[right(), scored()], name=name)
     def lookup():
         async def score(state, target):
-            return table.get(state.sample_id) or Score(value=NOANSWER, explanation=missing)
+            found = table.get(state.sample_id) or Score(value=NOANSWER, explanation=missing)
+            return found.model_copy(update={"answer": state.output.completion})
         return score
     return lookup()
+
+
+# KB:GOTCHA the viewer's sample list fills its Answer column from a score's `answer`, and a replayed reply has no model
+# event for the Transcript tab, so a log without scorers shows the reply only under Messages. Every score therefore
+# carries the reply as `answer`, and a blind log gets this scorer, whose value is the category (no verdict).
+@scorer(metrics=[], name="reply")
+def reply_only():
+    async def score(state, target):
+        return Score(value=state.metadata["category"], answer=state.output.completion,
+                     explanation="blind review: no verdicts in this log")
+    return score
 
 
 @solver
@@ -143,8 +156,9 @@ def judge_scores(cfg, run_id):
     out = {}
     for r in j.itertuples():
         if r.verdict in TO_SCORE:
-            out[r.id] = Score(value=TO_SCORE[r.verdict], answer=r.verdict, explanation=r.reason,
-                              metadata={"failure": r.failure, "judge_model": r.judge_model, "prompt_sha": r.prompt_sha})
+            out[r.id] = Score(value=TO_SCORE[r.verdict], explanation=r.reason,
+                              metadata={"verdict": r.verdict, "failure": r.failure, "judge_model": r.judge_model,
+                                        "prompt_sha": r.prompt_sha})
     return out, (f"no verdict from {model}: not judged yet (judge.py --run {run_id} continues) "
                  f"or a judge error (--redo retries)")
 
@@ -158,7 +172,7 @@ def my_scores(cfg, run_id):
     for r in sheet.itertuples():
         v = r.verdict.strip().lower()
         if v in VERDICTS:
-            out[r.id] = Score(value=TO_SCORE[v], answer=v,
+            out[r.id] = Score(value=TO_SCORE[v], metadata={"verdict": v},
                               explanation=" / ".join(x for x in (getattr(r, "failure", "").strip(),
                                                                  getattr(r, "note", "").strip()) if x) or None)
     return out
@@ -203,7 +217,7 @@ def build_task(cfg, run_id, blind=False, ids=None, sample=None, seed=0):
         samples.append(Sample(id=r["id"], input=q["question"], target=reference(q),
                               metadata={"category": r["category"], **{c: r[c] for c in flags},
                                         **({"source": q["source"]} if "source" in q.index else {})}))
-    scorers, notes = [], []
+    scorers, notes = ([reply_only()] if blind else []), []
     if not blind:
         scorers.append(table_scorer("phrase", phrase_scores(answers), "judge-only question: no key phrases"))
         judged, why_missing = judge_scores(cfg, run_id)
