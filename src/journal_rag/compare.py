@@ -28,7 +28,7 @@ sizes, because at equal k_final bigger chunks send more text. To ask whether re-
 it pairs each reranked run with its own no-rerank baseline.
 
 `--metric judge` ranks answer runs by the judge's share of y verdicts (`judge_ok`, written by judge.py) and only
-shows runs that were judged; use it for §7 stages 4-6, where llm_model and k_final vary.
+shows runs that were judged; use it for §7 stages 4-5, where llm_model, k_final and chunk_tokens vary.
 
 `--source human` (or `llm`) ranks and tests on one question source only, recomputed from the per-question files;
 use it when the top rows tie, since LLM-written questions borrow the notes' wording and are easier to retrieve.

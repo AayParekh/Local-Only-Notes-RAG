@@ -218,13 +218,15 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 | 2 | `sweep chunk_tokens=150,250 search_method=dense,bm25,hybrid bm25_stem=true,false` (10 runs after pruning); optional `kinds=all,personal`, and `rrf_k=20,60` if hybrid wins | search | `compare --metric budget` (two chunk sizes still in play), also `--source human` |
 | 3 | `sweep rerank_on=false,true k_candidates=20,30,50` | reranker, pool size | `compare_context` |
 | 3b | the stage-1 runner-up with the stage 2–3 winners | interaction check | `compare --metric context` |
-| 4 | only if the retrieval finalists differ in what the model reads (chunk size, reranker order): `--answers` on each, current LLM | retrieval lock | `compare --metric judge`, hand review |
-| 5 | answer-model candidates × two `k_final` values, on the one locked retrieval | LLM and `k_final` | `compare --metric judge`, hand review |
-| 6 | prompt, passage order, URL cleanup | generation | judge, hand review |
-| 7 | tools, then agent (§5.9) | | per category |
-| 8 | holdout, once, on the final one or two configurations | | |
+| 4 | `--answers` on `chunk_tokens` 150/250 × budget ~1,200/~2,400 tokens (`k_final` derived) × answer-model candidates | chunk size, `k_final`, LLM | `compare --metric judge`, hand review |
+| 5 | prompt, passage order, URL cleanup | generation | judge, hand review |
+| 6 | tools, then agent (§5.9) | | per category |
+| 7 | holdout, once, on the final one or two configurations | | |
 
-Stages 4 and 5 vary different things. Stage 4 holds the LLM fixed and varies retrieval. Stage 5 holds retrieval fixed and varies the LLM. Splitting them avoids a full cross product: 3 finalists × 3 models × 2 `k_final` values is 18 answer runs, roughly 18 hours. Stage 4 can be skipped when the finalists differ only in things the model cannot see, e.g. two embedders that retrieve the same chunks and tie on context recall: keep the cheaper one.
+Stage 4 chooses the chunk size, the budget and the answer model together, because all three change what the model reads and may depend on who reads it. Context recall does not depend on the LLM, so retrieval is locked first, but the 4B model got worse with more passages (§5.6) and a bigger one may not. Chunk size decides how the budget is split (~8 short passages or ~5 long ones). `k_final` decides how big the budget is.
+- `k_final` is derived from the budget, not swept on its own: 10 and 20 at 150 tokens, 6 and 12 at 250, the chunks that fit each budget on average (`budget_chunks`). Chunks run shorter than `chunk_tokens` (~120 and ~200 tokens), so `budget / chunk_tokens` undercounts. Sweeping `k_final=10,20` at both sizes would give 250-token chunks ~1.7× the budget.
+- With two candidates that is 8 answer runs, plus a judge pass on each; with three, 12. `sweep.py` never passes `--answers`, so run them by hand.
+- Read the marginals (chunk size, budget, model) before the top cell: with 8–12 cells the top one is likelier to be noise. On a tie keep the smaller model, the smaller budget, and 150 tokens (the current index).
 
 **Results so far (new dev set, question file `66bff9841eb1`: 90 questions, 79 answerable, 42 of those human-written).**
 - **Stage 0** (bge-small, 150 tokens, dense):
@@ -253,12 +255,10 @@ Stages 4 and 5 vary different things. Stage 4 holds the LLM fixed and varies ret
   
   **Decision:** keep `rerank_on: false` and `k_candidates: 50` (both already the config). No reranked configuration beats its baseline, and on a tie the simpler setup wins, which also avoids a second model in memory next to the answer model. Stage 3b (the stage-1 runner-up with the stage 2–3 winners) is moot: stages 2 and 3 kept stage 1's settings, so the stage-1 rows already are that check. Chunk size (150 or 250) goes to stage 4.
 
-Why the LLM comes after the retrieval lock and is chosen together with `k_final`: retrieval decides what can be answered at all, and context recall does not depend on the LLM. But the best `k_final` does (a bigger model copes with more passages), so those two are swept together.
-
-**Answer scoring before stage 4** (`judge.py`, code written). Stages 4–6 choose by answer quality, so the scorer must be trusted first. The phrase scorer is a lower bound that fails reworded answers (48% automatic against 60% by hand on 50 replies, README §7). Its bias also differs by model, since a terse, paraphrasing model loses more than a verbose one, which would distort an LLM comparison. How the judge works:
+**Answer scoring before stage 4** (`judge.py`, code written). Stages 4–5 choose by answer quality, so the scorer must be trusted first. The phrase scorer is a lower bound that fails reworded answers (48% automatic against 60% by hand on 50 replies, README §7). Its bias also differs by model, since a terse, paraphrasing model loses more than a verbose one, which would distort an LLM comparison. How the judge works:
 - Local only (Ollama, §2): cloud-tagged and remote models are refused.
 - Reads the question, `expected_answer` (the free-form reference), the key phrases if any, and the reply, never the notes. Returns y/p/n plus a failure type, like the hand review.
-- `judge_model` in config (default `gemma4:12b`) must not be one of the answer models being compared, to avoid self-preference. Using it as judge rules it out as a stage-5 candidate.
+- `judge_model` in config (default `gemma4:12b`) must not be one of the answer models being compared, to avoid self-preference. Using it as judge rules it out as a stage-4 candidate.
 - Runs as a separate pass over `answers/<run_id>.csv`, or over a review sheet for older runs. Answer models still in memory are unloaded first, so only one model is resident.
 - Writes `judge_verdict`/`judge_ok` to the per-question file and `judge_acc` to `results.csv`, so `compare --metric judge` ranks answer runs with the same paired bootstrap.
 - Validate it before use with `review_answers summary --run <reviewed run>`. It should agree on nearly all clear cases and almost never mark y a reply you marked n.
@@ -300,7 +300,7 @@ Why the LLM comes after the retrieval lock and is chosen together with `k_final`
 | 8 | Experiments via `sweep.py` / `compare.py`: redone top-down on the new dev set (§7 stages 0–3b) | in progress |
 | 9 | Reranker | done on the old set (off); re-tested in §7 stage 3 |
 | 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | code written; validate before stage 4 |
-| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–6) | planned |
+| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | planned |
 | 11 | Tools, phase A | planned |
 | 12 | Agent loop, phase B | planned |
 | 13 | Holdout run, write-up, README with a small synthetic notes set | planned |

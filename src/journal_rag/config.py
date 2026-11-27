@@ -17,7 +17,7 @@ import yaml
 # so keep one definition. It lives here so compare/sweep need not import torch.
 # KB:GOTCHA k_final changes only the answer stage and the context metric, never recall@5 unless rerank_on (then the
 # candidates are re-ordered before the note-level cut too).
-# KB:DECISION llm_model is logged so answer runs with different models are different configurations (§7 stage 5);
+# KB:DECISION llm_model is logged so answer runs with different models are different configurations (§7 stage 4);
 # retrieval scores do not depend on it.
 LOGGED_KEYS = ["embed_model", "chunk_tokens", "overlap_tokens", "header_on", "search_method",
                "bm25_stem", "k_candidates", "rrf_k", "k_final", "rerank_on", "llm_model"]

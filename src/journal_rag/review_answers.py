@@ -196,7 +196,7 @@ def summarize(sheet, questions=None, judges=None):
         judge_vs_you(done, j, model)
 
 
-# KB:DECISION (§7) the judge is trusted for stages 4-6 only if it rarely passes what you failed (judge y, you n) and agrees
+# KB:DECISION (§7) the judge is trusted for stages 4-5 only if it rarely passes what you failed (judge y, you n) and agrees
 # on most clear cases; this prints those counts and the ids to look at.
 def judge_vs_you(done, judged, model):
     m = done[["id", "category", "verdict", "failure"]].merge(
