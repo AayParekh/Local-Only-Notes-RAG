@@ -32,6 +32,9 @@ PER_QUESTION_DIR = RESULTS_PATH.parent / "per_question"
 # (512), so chunk.py's assert would pass and the embedder would truncate silently without this entry.
 MODEL_MAX_TOKENS = {"sentence-transformers/all-MiniLM-L6-v2": 256}
 DEFAULT_MAX_TOKENS = 512
+# KB:DECISION (§5.2) chunks are sized with one tokenizer whatever the embedder, so every embedder embeds the same chunks
+# (a fair comparison) and one chunks file per setting is valid for all; embed.py re-checks length in the model's own tokens.
+CHUNK_TOKENIZER = "BAAI/bge-small-en-v1.5"
 
 
 # KB:GOTCHA caffeinate -i stops idle sleep only: closing the lid still sleeps the Mac (unless on power with a display).
@@ -91,8 +94,7 @@ def apply_overrides(cfg, pairs):
 
 
 # KB:SPEC (§4) the file name encodes the chunking settings, so different settings never overwrite each other.
-# KB:GOTCHA the name does not encode the tokenizer: every model in embed.PREFIXES uses the same BERT uncased vocabulary,
-# so one chunk file serves them all. A model with another tokenizer would need its name in here.
+# The name does not encode the tokenizer because chunk.py always uses CHUNK_TOKENIZER.
 def chunks_path(cfg):
     name = (f"chunks_{cfg['chunk_tokens']}_{cfg['overlap_tokens']}"
             f"_{int(cfg['header_on'])}.parquet")

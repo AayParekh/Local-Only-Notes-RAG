@@ -19,9 +19,9 @@ older than notes.parquet, runs `python -m journal_rag.chunk --set ...` first, an
 its cache miss.
 Run check_embeddings.py once on a new chunk size if you want the alignment check; the sweep does not.
 
-Offline by default (HF_HUB_OFFLINE=1). The one exception is the first run of an embedding model (or, with
-rerank_on=true, the reranker) that is not in the Hugging Face cache yet: that run goes online to download the model
-(model files only, no note text), and later runs are offline again. Every embed_model must already have an entry in
+Every run is offline (HF_HUB_OFFLINE=1). An embedding model (or, with rerank_on=true, the reranker) that is not fully
+in the Hugging Face cache (config, tokenizer and weights) is downloaded first, once, in a separate step (model files
+only, no note text); if that fails, the runs that need it are skipped. Every embed_model must already have an entry in
 PREFIXES (embed.py), checked before anything runs.
 Never touches the holdout, and never passes --answers: run those yourself on the top two or three configurations.
 Keeps the Mac from idle-sleeping until the sweep ends (caffeinate -i; closing the lid still sleeps it).
@@ -51,7 +51,7 @@ from journal_rag.config import (
 )
 
 KINDS = "kinds"   # not a config key: evaluate takes it as --kinds, so it can be swept like one
-CHUNK_KEYS = ("chunk_tokens", "overlap_tokens", "header_on", "embed_model")   # what chunk.py reads (model = tokenizer)
+CHUNK_KEYS = ("chunk_tokens", "overlap_tokens", "header_on", "embed_model")   # what chunk.py reads (model = length limit)
 # KB:DECISION (§5.8) knobs search.py does not read under some settings; a run varying only these is a duplicate.
 # k_candidates is not here: even for dense without rerank it caps the candidate list (MRR, recall@20/50, budget).
 IGNORED = {"bm25_stem": lambda c: c["search_method"] == "dense",
@@ -116,10 +116,29 @@ def check_prefixes(models):
         sys.exit(f"no PREFIXES entry in embed.py for: {', '.join(missing)} (query/document prefixes), add it first.")
 
 
-# True if the model's config.json is already in the local Hugging Face cache, i.e. running it needs no download.
+WEIGHTS = ("model.safetensors", "model.safetensors.index.json", "pytorch_model.bin")
+# Alternative formats nothing here loads; skipped so a first download fetches only what sentence-transformers reads.
+NOT_NEEDED = ["onnx/*", "openvino/*", "*.onnx", "*.h5", "*.msgpack", "*.ot"]
+
+
+# True if config, tokenizer and weights are all in the local Hugging Face cache, i.e. running it needs no download.
+# KB:GOTCHA config.json alone is not enough: a first load that crashed (e.g. a missing package) leaves config and
+# weights cached without the tokenizer, and every later offline run then fails on the missing files.
 def model_cached(name):
     from huggingface_hub import try_to_load_from_cache
-    return isinstance(try_to_load_from_cache(name, "config.json"), str)
+    def have(f):
+        return isinstance(try_to_load_from_cache(name, f), str)
+    return have("config.json") and have("tokenizer_config.json") and any(have(w) for w in WEIGHTS)
+
+
+# Downloads every file of a model (model files only, no note text) in a separate process with network access, so a
+# crash while loading can never leave a half-fetched model. Returns an error message, or None on success.
+def fetch_model(name):
+    code = ("import sys; from huggingface_hub import snapshot_download; "
+            f"snapshot_download(sys.argv[1], ignore_patterns={NOT_NEEDED!r})")
+    env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
+    done = subprocess.run([sys.executable, "-c", code, name], env=env, capture_output=True, text=True)
+    return None if done.returncode == 0 else "\n".join(done.stderr.strip().splitlines()[-3:])
 
 
 # Builds the evaluate command for one combination: always the dev split, `kinds` as --kinds (omitted for "all"),
@@ -198,19 +217,32 @@ def main():
         print("WARNING: tracked files differ from the last commit; these rows will log '+dirty'.", file=sys.stderr)
     keep_awake()   # the child chunk/evaluate processes are covered too: caffeinate waits for this process
 
+    # KB:DECISION (§5.8) models missing from the HF cache are downloaded once, up front; every run is then offline.
+    # yaml.safe_load reads "true" from the command line the same way config.yaml would; the reranker is only fetched
+    # when some combination actually uses it.
+    needed = {combo_cfg(cfg, c)["embed_model"] for c in runs}
+    if any(yaml.safe_load(str(combo_cfg(cfg, c)["rerank_on"])) is True for c in runs):
+        needed.add(RERANK_MODEL)
+    unusable = set()
+    for m in sorted(needed):
+        if not model_cached(m):
+            print(f"downloading {m} (model files only) ...")
+            err = fetch_model(m)
+            if err:
+                unusable.add(m)
+                print(f"  download failed, runs with it are skipped:\n  {err}")
+    env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
+    env["HF_HUB_OFFLINE"] = "1"
+
     failed = []
     for n, combo in enumerate(runs, 1):
         label = label_of(combo)
         ccfg = combo_cfg(cfg, combo)
-        # KB:DECISION (§5.8) a model missing from the HF cache runs online (first run only; the download caches it), else offline.
-        # yaml.safe_load reads "true" from the command line the same way config.yaml would; the reranker only needs
-        # to be in the cache when this combination actually uses it.
-        reranking = yaml.safe_load(str(ccfg["rerank_on"])) is True
-        online = not all(model_cached(m) for m in [ccfg["embed_model"]] + ([RERANK_MODEL] if reranking else []))
-        env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
-        if not online:
-            env["HF_HUB_OFFLINE"] = "1"
-        label += "  [online: downloading model]" if online else ""
+        uses = {ccfg["embed_model"]} | ({RERANK_MODEL} if yaml.safe_load(str(ccfg["rerank_on"])) is True else set())
+        if uses & unusable:
+            failed.append(label)
+            print(f"[{n}/{len(runs)}] SKIPPED (model not downloaded)  {label}")
+            continue
         t0 = time.perf_counter()
         # KB:PRIVACY chunk and evaluate print ids, counts and scores only; their output is still hidden unless a run fails.
         # A failed step is recorded and skipped, the sweep goes on and exits 1 at the end.

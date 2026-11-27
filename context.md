@@ -107,12 +107,17 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - Output file name encodes the settings. Result at 400/50/header on: 2,611 chunks (2,034 personal, 577 quotes); tokens min/median/max 11 / 350 / 402; most chunks from one note 43; top 10 notes hold 13% of chunks.
 - Observed risks: very short chunks (11 tokens) can match too easily; chunks made mostly of URLs, image embeds or table markup embed poorly.
 - `--set key=value` changes chunk settings for one run without editing the config (`sweep.py` uses it). Each embedder's input limit is in `config.MODEL_MAX_TOKENS` (MiniLM: 256; others 512), and the assert uses it.
-- The file name does not encode the tokenizer: bge-small, bge-base and MiniLM share one BERT uncased vocabulary (checked), so one chunk file serves all three.
+- Chunks are sized with one tokenizer whatever the embedder (`config.CHUNK_TOKENIZER`, bge-small's BERT vocabulary), so every embedder embeds exactly the same chunks and one chunk file per setting serves all of them. `embed.py` re-checks each chunk's length in the embedder's own tokens before embedding.
 - Planned: URL/image-link cleanup as an experiment.
 
 **5.3 Embed** (`embed.py`, `check_embeddings.py`) **[done]**
 - `sentence-transformers`, `device="mps"`, normalized float32 vectors, batch size 32. First model: `BAAI/bge-small-en-v1.5` (384 dimensions; 2,611 vectors embedded in ~17 s).
-- `PREFIXES` table holds the per-model query/document prefixes (bge: query prefix `Represent this sentence for searching relevant passages: `, none for documents). Models in the table: bge-small, bge-base, MiniLM-L6-v2. Nomic is not added yet (needs `search_document: ` / `search_query: `, `trust_remote_code=True`, and likely an extra package).
+- `PREFIXES` table holds the per-model query/document prefixes (bge: query prefix `Represent this sentence for searching relevant passages: `, none for documents). Models in the table: bge-small, bge-base, MiniLM-L6-v2, Qwen3-Embedding-0.6B and EmbeddingGemma 2 (`google/embeddinggemma-2`).
+  - The last two use their own task prompts (`encode_query` / `encode_document`), and loading fails if a model has no `query` prompt. Qwen's query prompt is "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:", Gemma's is "task: search result | query: ".
+  - EmbeddingGemma 2 is multimodal and needs `pillow`, `sentencepiece` and `torchvision` even for text. It reports no real input limit, so the length check cannot catch anything for it; chunks are far shorter than it reads.
+  - Qwen3-Embedding-4B and -8B are left out: about 8 and 16 GB at bf16 on a 16 GB laptop, and the embedder stays loaded next to the answer model. Try 4B only if 0.6B beats the small models clearly.
+  
+  Nomic is not added yet (needs `search_document: ` / `search_query: `, `trust_remote_code=True`, and likely an extra package).
 - Cache file name includes a hash of the model name and all chunk text, so editing or adding notes forces a re-embed.
 - `check_embeddings.py` checks: one vector per chunk, no NaN, unit length, stored vectors match fresh re-embedding (alignment), and self-retrieval (a sentence from a chunk as the query). Run it after every re-chunk or model change. Alignment and structure are hard checks. Self-retrieval is a plumbing check only: it scored 55% at rank 1 and 72% in the top 5 on 99 chunks (short sentences 40%, long 69%), which says little about real questions. Do not tune against it.
 
@@ -152,7 +157,7 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - `evaluate` does not re-chunk or download models. Changing chunk size means re-running `chunk.py` first; a new embedding model needs a download (offline mode off) and a `PREFIXES` entry.
 
 **5.8 Sweep and compare** (`sweep.py`, `compare.py`) **[code written]**
-- `sweep.py KEY=v1,v2 KEY=v1,v2 ...` runs the cross product, one `evaluate` call per combination, offline except for the first run of an uncached model (`--dry-run` lists the runs). Sweep retrieval only; run `--answers` on the top two or three configurations.
+- `sweep.py KEY=v1,v2 KEY=v1,v2 ...` runs the cross product, one `evaluate` call per combination, always offline (`--dry-run` lists the runs). A model not fully in the HF cache (config, tokenizer and weights) is downloaded first, in one separate step. Checking for `config.json` alone let a crashed first load leave a half-downloaded model that every later offline run failed on. Sweep retrieval only; run `--answers` on the top two or three configurations.
 - Chunk settings can be swept: a missing chunk file, or one older than `notes.parquet`, is built with `chunk.py --set ...` first, and `evaluate` embeds on its cache miss.
 - The grid is pruned before running: knobs `search.py` ignores are dropped (`bm25_stem` with dense, `rrf_k` unless hybrid), and so are the duplicates that leaves. Otherwise they appear as identical rows that `compare` reports as ties. Combinations whose chunks are longer than the embedder reads (MiniLM above ~254 tokens) are skipped.
 - `sweep`, `evaluate --answers` and `judge` keep the Mac awake until they end (`caffeinate -i -w <pid>`). Closing the lid still sleeps it.
@@ -209,7 +214,7 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 | Stage | Run (dev; previous stage locked) | Decides | Read with |
 |---|---|---|---|
 | 0 | `evaluate` on the current config, and once with `--set k_final=50` | ceiling (`context_gold`) and re-ranking headroom | the printout |
-| 1 | `sweep chunk_tokens=150,250,400 embed_model=<bge-small>,<bge-base>,<MiniLM> search_method=dense rerank_on=false` (MiniLM×400 is skipped) | index | `compare --metric budget` |
+| 1 | `sweep chunk_tokens=150,250,400 embed_model=<bge-small>,<bge-base>,<MiniLM>,<Qwen3-Embedding-0.6B>,<EmbeddingGemma 2> search_method=dense rerank_on=false` (MiniLM×400 is skipped) | index | `compare --metric budget` |
 | 2 | `sweep search_method=dense,bm25,hybrid bm25_stem=true,false` (5 runs after pruning); optional `kinds=all,personal`, and `rrf_k=20,60` if hybrid wins | search | `compare --metric context` |
 | 3 | `sweep rerank_on=false,true k_candidates=20,30,50` | reranker, pool size | `compare_context` |
 | 3b | the stage-1 runner-up with the stage 2–3 winners | interaction check | `compare --metric context` |

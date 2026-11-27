@@ -13,6 +13,7 @@ from transformers import AutoTokenizer
 
 from journal_rag.config import (
     apply_overrides,
+    CHUNK_TOKENIZER,
     chunks_path,
     DEFAULT_MAX_TOKENS,
     load_config,
@@ -84,8 +85,9 @@ def main():
     args = ap.parse_args()
     cfg = load_config()
     apply_overrides(cfg, args.set)
-    tok = AutoTokenizer.from_pretrained(cfg["embed_model"])
-    # KB:SPEC (§5.2, §9) token counts use the embedder's own tokenizer; the assert below guards against silent truncation.
+    tok = AutoTokenizer.from_pretrained(CHUNK_TOKENIZER)
+    # KB:SPEC (§5.2, §9) token counts use CHUNK_TOKENIZER (the BERT vocabulary of bge and MiniLM) for every embedder; the
+    # assert below keeps chunks within the embedder's limit, and embed.py re-checks in the embedder's own tokens.
     max_len = min(tok.model_max_length, MODEL_MAX_TOKENS.get(cfg["embed_model"], DEFAULT_MAX_TOKENS))
     tok.model_max_length = 10**9  # silence the "too long" warning
 
