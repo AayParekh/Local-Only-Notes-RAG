@@ -277,7 +277,16 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
   - phrase score alone: right 92%, 3 false passes, 1 false fail;
   - triage: no better than the judge alone, at the cost of 4 extra reviews.
   
-  **Decision: the judge alone, no triage.** Two caveats. The owner sided with the judge on 11 of 17 disagreements after reading its reasons, so 100% is optimistic. And two of its verdicts changed between runs at temperature 0. Still due on the first new-dev-set answer run: a blind check (review 20–30 replies before seeing the judge's verdicts), and running the judge twice to count changed verdicts. It was re-judged with the judge's reasons visible, so a blind check on fresh replies is still due.
+  **Decision: the judge alone, no triage.** Two caveats. The owner sided with the judge on 11 of 17 disagreements after reading its reasons, so 100% is optimistic. And two of its verdicts changed between runs at temperature 0. Both were checked on the first new-dev-set answer run (below).
+- **Blind check** (run `20261126T223101`: qwen3.5:4b, 150 tokens, `k_final` 10). All 90 replies were reviewed in Inspect's viewer (`inspect_log --blind`) before the judge ran, and the run was then judged twice.
+  - Repeatability: a second judge pass changed 0 of 90 verdicts.
+  - Before reading the judge's reasons: the judge gave y to 39% of replies against the owner's 56%, and the two agreed on right / not right for 81% (73 of 90). Never judge y where the owner said n; one judge y where the owner said p. 16 replies the owner passed were failed by the judge, mostly list and multi-note (exact agreement 40% and 44% there).
+  - After `judge-check` on the 17 right / not-right disagreements (owner 8, judge 5, neither 2 with a corrected verdict, unsure 3), against the owner's final verdicts on 77 replies:
+    - judge alone: right 91%, 1 false pass, 6 false fails (up to 8 if the 2 unsure go to the owner);
+    - phrase score alone: right 84%, 3 false passes, 9 false fails;
+    - triage: right 94%, at 9 reviews per run.
+  
+  **Decision: still the judge alone, no triage, no prompt change.** Its errors run one way (strict), so `judge_acc` reads a few points low on every run, which leaves the ranking stage 4 needs intact. Triage would add ~3 points for ~100 reviews over 12 runs, under the ~5-point tie threshold. Open risk: the strictness falls unevenly by model (e.g. on list answers, favouring models that write fuller lists). The blind checks of 15–20 replies on the other answer models test that, `gemma4:e4b` first (same family as the judge).
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 
@@ -301,7 +310,7 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 7 | Baseline run, go/no-go | next |
 | 8 | Experiments via `sweep.py` / `compare.py`: redone top-down on the new dev set (§7 stages 0–3b) | in progress |
 | 9 | Reranker | done on the old set (off); re-tested in §7 stage 3 |
-| 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | code written; validate before stage 4 |
+| 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | done: blind check on the first stage-4 run; spot checks on the other answer models due |
 | 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | planned |
 | 11 | Tools, phase A | planned |
 | 12 | Agent loop, phase B | planned |
