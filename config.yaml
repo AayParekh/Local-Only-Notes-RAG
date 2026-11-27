@@ -18,5 +18,6 @@ bm25_stem: true           # KB:SPEC (§7) baseline has stemming on
 k_candidates: 50
 rrf_k: 60
 rerank_on: false          # KB:SPEC (§5.5) cross-encoder re-ranks the k_candidates, keeps k_final; first use downloads the model
+                          # KB:DECISION (§7 stage 3) off: ties at 150 tokens, hurts at 250 (−14 pts on human questions)
 k_final: 8
 context_budget: 1200      # KB:DECISION (§5.7) tokens of chunk text for evaluate's budget context metric; ~150 x 8. Not used by generation

@@ -245,6 +245,13 @@ Stages 4 and 5 vary different things. Stage 4 holds the LLM fixed and varies ret
   - **Stemming:** helps BM25 alone (budget +3.8 at 150, +8.9 at 250) and makes no difference inside hybrid.
   
   **Decision:** lock `search_method: dense` (already the config). `bm25_stem` stays true but is unused. Skip the `rrf_k` sweep, since hybrid did not win. Both chunk sizes go on to stage 3.
+- **Stage 3** (bge-small, dense; 150/250 tokens × reranker off/on × `k_candidates` 20/30/50, 12 runs; budget score, paired bootstrap of each reranked run against the no-reranker run at the same chunk size):
+  - **Without the reranker** `k_candidates` changes nothing measurable (identical scores; MRR differs in the third decimal).
+  - **150 tokens:** the reranker ties. Overall it gains +3.8, +1.3 and +1.3 at pools 20, 30 and 50, all with CIs that include 0. On human-written questions it gains +7.1 at pool 20 (CI 0.0 to +16.7; 3 questions gained, 0 lost). The gain shrinks as the pool grows and is 0 at 50.
+  - **250 tokens:** the reranker hurts. Overall it loses 7.6, 6.3 and 2.5 points at pools 20, 30 and 50. On human-written questions it loses 14.3 at pool 20 (CI −26.2 to −2.4, significant), 11.9 at 30 and 9.5 at 50. It pushes answer chunks out of the ~6 that fit the budget, often to just below them: the 8-chunk score drops less.
+  - **Shape:** a reranker that really helps should hold up as the pool grows, since it has more to rescue. Here the only gain is at the smallest pool, at one chunk size, and it is the best of six reranked cells. That reads as noise or a poor fit (`bge-reranker-base`, trained on short web passages), not a finding. The October result on the old set was also "off".
+  
+  **Decision:** keep `rerank_on: false` and `k_candidates: 50` (both already the config). No reranked configuration beats its baseline, and on a tie the simpler setup wins, which also avoids a second model in memory next to the answer model. Stage 3b (the stage-1 runner-up with the stage 2–3 winners) is moot: stages 2 and 3 kept stage 1's settings, so the stage-1 rows already are that check. Chunk size (150 or 250) goes to stage 4.
 
 Why the LLM comes after the retrieval lock and is chosen together with `k_final`: retrieval decides what can be answered at all, and context recall does not depend on the LLM. But the best `k_final` does (a bigger model copes with more passages), so those two are swept together.
 
