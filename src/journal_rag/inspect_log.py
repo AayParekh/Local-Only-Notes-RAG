@@ -3,6 +3,7 @@
     uv run python -m journal_rag.inspect_log --blind --sample 25        # blind review: 25 random replies, no verdicts
     uv run python -m journal_rag.inspect_log                            # latest answers run, every reply, all verdicts
     uv run python -m journal_rag.inspect_log --run 20261126T223101 --ids q3,q17
+    uv run python -m journal_rag.inspect_log --run 20261126T223101 --disagree   # judge-check rows: you vs judge on y
     uv run inspect view --log-dir ~/Documents/journal-data/inspect_logs    # then open http://127.0.0.1:7575
 
 Nothing is generated or judged here. The replies come from <data>/answers/<run_id>.csv (`evaluate --answers`), the
@@ -198,13 +199,23 @@ def pick(ids, wanted, sample, seed):
     return ids
 
 
-def build_task(cfg, run_id, blind=False, ids=None, sample=None, seed=0):
+def build_task(cfg, run_id, blind=False, ids=None, sample=None, seed=0, disagree=False):
     answers = load_answers(cfg, run_id)
     questions = pd.read_csv(cfg["questions_file"].with_name("questions_clean.csv"), dtype=str, keep_default_na=False,
                             encoding="utf-8-sig").set_index("id")
     missing = sorted(set(answers["id"]) - set(questions.index))
     if missing:
         sys.exit(f"questions_clean.csv has no row for: {', '.join(missing)} (question file changed since the run?)")
+    judged, why_missing = judge_scores(cfg, run_id) if not blind else (None, "")
+    mine = my_scores(cfg, run_id) if not blind else None
+    if disagree:
+        if blind or judged is None or mine is None:
+            sys.exit("--disagree needs the judge's verdicts and your review sheet, and cannot be used with --blind.")
+        # KB:DECISION right / not right only (y vs p or n), the line judge_acc and judge-check score on (spec §7)
+        ids = [i for i in answers["id"] if i in judged and i in mine
+               and (judged[i].value == CORRECT) != (mine[i].value == CORRECT)]
+        if not ids:
+            sys.exit("you and the judge agree on right / not right for every reply both of you graded.")
     keep = pick(answers["id"].tolist(), ids, sample, seed)
     answers = answers[answers["id"].isin(keep)]
     row = run_row(run_id)
@@ -220,21 +231,20 @@ def build_task(cfg, run_id, blind=False, ids=None, sample=None, seed=0):
     scorers, notes = ([reply_only()] if blind else []), []
     if not blind:
         scorers.append(table_scorer("phrase", phrase_scores(answers), "judge-only question: no key phrases"))
-        judged, why_missing = judge_scores(cfg, run_id)
         if judged is None:
             notes.append(why_missing)
         else:
             scorers.append(table_scorer("judge", judged, why_missing))
-        mine = my_scores(cfg, run_id)
         if mine is None:
             notes.append("no review sheet: review_answers init")
         else:
             scorers.append(table_scorer("mine", mine, "not reviewed"))
 
+    kind = "blind" if blind else "disagree" if disagree else ""
     label = " · ".join(x for x in (model_name, row.get("chunk_tokens") and f"{row['chunk_tokens']} tok",
-                                   row.get("k_final") and f"k {row['k_final']}", "blind" if blind else "") if x)
+                                   row.get("k_final") and f"k {row['k_final']}", kind) if x)
     task = Task(dataset=samples, solver=replay(dict(zip(answers["id"], answers["answer"])), model_name),
-                scorer=scorers or None, name=f"answers_{run_id}{'_blind' if blind else ''}",
+                scorer=scorers or None, name=f"answers_{run_id}{f'_{kind}' if kind else ''}",
                 display_name=f"{run_id} ({label})", metadata={"run_id": run_id, **row})
     return task, answers["id"].tolist(), notes
 
@@ -246,12 +256,14 @@ def main():
     ap.add_argument("--ids", help="comma-separated question ids to include (default: all)")
     ap.add_argument("--sample", type=int, help="include N replies picked at random")
     ap.add_argument("--seed", type=int, default=0, help="seed for --sample (default 0)")
+    ap.add_argument("--disagree", action="store_true",
+                    help="only replies where you and the judge differ on right (y) vs not (p or n): the judge-check rows")
     args = ap.parse_args()
 
     cfg = load_config()
     run_id = args.run or latest_answers_run()["run_id"]
     ids = [i.strip() for i in args.ids.split(",") if i.strip()] if args.ids else None
-    task, kept, notes = build_task(cfg, run_id, args.blind, ids, args.sample, args.seed)
+    task, kept, notes = build_task(cfg, run_id, args.blind, ids, args.sample, args.seed, args.disagree)
 
     # KB:PRIVACY the log holds note-derived text, so it lives in the private data folder, never in the repo's ./logs.
     log_dir = cfg["data_root"] / "inspect_logs"
@@ -264,7 +276,7 @@ def main():
     if log.status != "success":
         sys.exit(f"inspect run failed: {log.status} {log.error.message if log.error else ''}")
     print(f"run {run_id}: {len(kept)} replies" + (" (blind: no verdicts)" if args.blind else ""))
-    if args.sample or ids:
+    if args.sample or ids or args.disagree:
         print(f"ids: {', '.join(kept)}")
     for s in (log.results.scores if log.results else []):
         m = s.metrics
