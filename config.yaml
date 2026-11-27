@@ -13,7 +13,7 @@ overlap_tokens: 50
 header_on: true
 
 # retrieval
-search_method: "dense"   # dense | bm25 | hybrid
+search_method: "dense"   # dense | bm25 | hybrid. KB:DECISION (§7 stage 2) hybrid ties overall, loses ~10 pts on human questions
 bm25_stem: true           # KB:SPEC (§7) baseline has stemming on
 k_candidates: 50
 rrf_k: 60

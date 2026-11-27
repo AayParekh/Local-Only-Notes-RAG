@@ -239,6 +239,12 @@ Stages 4 and 5 vary different things. Stage 4 holds the LLM fixed and varies ret
   - **Source:** on the human-written questions (`--source human`) bge-small at 250 ranks first (76.2%) and bge-small at 150 ninth (69.0%), while bge-base at 150 leads overall mainly through the LLM-written questions. All of these differences are ties.
   
   **Decision:** lock bge-small (cheapest, never significantly behind on any question source). Carry two chunk-size finalists, 150 and 250, through stages 2–3, and let stage 4 choose between them: they change what the answer model reads (~10 short passages against ~6 longer ones). While two chunk sizes are in play, rank with `--metric budget`.
+- **Stage 2** (bge-small; 150/250 tokens × dense/BM25/hybrid × stemming, 10 runs; `compare --metric budget`; paired bootstrap of each method against dense at the same chunk size):
+  - **Overall:** hybrid ties dense, never beating it (150: 73.4 against 77.2; 250: 73.4–77.2 against 78.5). It raises MRR at 150 (0.856 against 0.833) without raising context recall. BM25 alone is significantly worse (−13 to −14 points).
+  - **Source:** on human-written questions hybrid is worse. At 150 it loses 9.5 points (CI +2.4 to +19.0; better on 0 questions, worse on 4), and at 250 it loses 9.5–11.9 points, at the edge of significance. On LLM-written questions hybrid is 3–8 points better, a tie. That fits the §5.4 lead: BM25 helps when the question reuses the note's words, as LLM-written questions do, and hurts on paraphrases, as yours are.
+  - **Stemming:** helps BM25 alone (budget +3.8 at 150, +8.9 at 250) and makes no difference inside hybrid.
+  
+  **Decision:** lock `search_method: dense` (already the config). `bm25_stem` stays true but is unused. Skip the `rrf_k` sweep, since hybrid did not win. Both chunk sizes go on to stage 3.
 
 Why the LLM comes after the retrieval lock and is chosen together with `k_final`: retrieval decides what can be answered at all, and context recall does not depend on the LLM. But the best `k_final` does (a bigger model copes with more passages), so those two are swept together.
 
@@ -300,7 +306,7 @@ No hour estimates: v1's were guesses and the actual path has changed.
 - **Silent truncation.** Mitigated by the token assert in `chunk.py` and the `max_seq_length` print in `embed.py`.
 - **Eval contamination.** Early questions were tuned against; use the holdout and keep tuned questions in `dev`.
 - **Tiny eval set.** ~20 dev questions cannot detect small differences; per-category rows rest on a handful of questions.
-- **Hybrid choice was made by looking at one question.** Re-confirm it with the eval.
+- **Hybrid choice was made by looking at one question.** Re-checked in §7 stage 2: hybrid does not beat dense and is worse on human-written questions, so dense is locked.
 - **Quotes crowd results.** In one hybrid run, 5 of 12 slots went to book highlights. `personal`-only fixes this but hides commentary inside tagged notes.
 - **Short and junk chunks.** Tiny chunks and URL/table-heavy chunks embed poorly.
 - **Small-model limits.** More passages can lower answer quality; citation labels can be wrong; comparing several values is unreliable.
