@@ -225,7 +225,8 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 
 Stage 4 chooses the chunk size, the budget and the answer model together, because all three change what the model reads and may depend on who reads it. Context recall does not depend on the LLM, so retrieval is locked first, but the 4B model got worse with more passages (§5.6) and a bigger one may not. Chunk size decides how the budget is split (~8 short passages or ~5 long ones). `k_final` decides how big the budget is.
 - `k_final` is derived from the budget, not swept on its own: 10 and 20 at 150 tokens, 6 and 12 at 250, the chunks that fit each budget on average (`budget_chunks`). Chunks run shorter than `chunk_tokens` (~120 and ~200 tokens), so `budget / chunk_tokens` undercounts. Sweeping `k_final=10,20` at both sizes would give 250-token chunks ~1.7× the budget.
-- With two candidates that is 8 answer runs, plus a judge pass on each; with three, 12. `sweep.py` never passes `--answers`, so run them by hand.
+- Candidates: `qwen3.5:4b`, `qwen3.5:9b`, `gemma4:e4b`, so 12 answer runs plus a judge pass on each. `sweep.py` never passes `--answers`, so run them by hand.
+- `gemma4:e4b` shares a family with the judge (`gemma4:12b`), so the judge may favour its style. If it wins or ties for the lead, hand-review a sample of its replies against the runner-up's before locking it.
 - Read the marginals (chunk size, budget, model) before the top cell: with 8–12 cells the top one is likelier to be noise. On a tie keep the smaller model, the smaller budget, and 150 tokens (the current index).
 
 **Results so far (new dev set, question file `66bff9841eb1`: 90 questions, 79 answerable, 42 of those human-written).**
