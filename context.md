@@ -215,7 +215,7 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 |---|---|---|---|
 | 0 | `evaluate` on the current config, and once with `--set k_final=50` | ceiling (`context_gold`) and re-ranking headroom | the printout |
 | 1 | `sweep chunk_tokens=150,250,400 embed_model=<bge-small>,<bge-base>,<MiniLM>,<Qwen3-Embedding-0.6B>,<EmbeddingGemma 2> search_method=dense rerank_on=false` (MiniLM×400 is skipped) | index | `compare --metric budget` |
-| 2 | `sweep search_method=dense,bm25,hybrid bm25_stem=true,false` (5 runs after pruning); optional `kinds=all,personal`, and `rrf_k=20,60` if hybrid wins | search | `compare --metric context` |
+| 2 | `sweep chunk_tokens=150,250 search_method=dense,bm25,hybrid bm25_stem=true,false` (10 runs after pruning); optional `kinds=all,personal`, and `rrf_k=20,60` if hybrid wins | search | `compare --metric budget` (two chunk sizes still in play), also `--source human` |
 | 3 | `sweep rerank_on=false,true k_candidates=20,30,50` | reranker, pool size | `compare_context` |
 | 3b | the stage-1 runner-up with the stage 2–3 winners | interaction check | `compare --metric context` |
 | 4 | only if the retrieval finalists differ in what the model reads (chunk size, reranker order): `--answers` on each, current LLM | retrieval lock | `compare --metric judge`, hand review |
@@ -225,6 +225,20 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 | 8 | holdout, once, on the final one or two configurations | | |
 
 Stages 4 and 5 vary different things. Stage 4 holds the LLM fixed and varies retrieval. Stage 5 holds retrieval fixed and varies the LLM. Splitting them avoids a full cross product: 3 finalists × 3 models × 2 `k_final` values is 18 answer runs, roughly 18 hours. Stage 4 can be skipped when the finalists differ only in things the model cannot see, e.g. two embedders that retrieve the same chunks and tie on context recall: keep the cheaper one.
+
+**Results so far (new dev set, question file `66bff9841eb1`: 90 questions, 79 answerable, 42 of those human-written).**
+- **Stage 0** (bge-small, 150 tokens, dense):
+  - recall@5 96.2% (saturated, as expected);
+  - context recall at 8 chunks 73.4%, within the 1,200-token budget 77.2%, at 50 chunks 91.1%;
+  - ceiling (`context_gold`) 97.5%.
+  
+  Of the 19 questions short of the ceiling at 8 chunks, 5 never reach the 50 candidates and 14 are in them but ranked below the top 8. Most of the ranking misses are list and multi-note questions. LLM-written questions are easier: 81% against 67% at 8 chunks.
+- **Stage 1** (5 embedders × 150/250/400 tokens, 14 runs; `compare --metric budget`):
+  - **Overall:** no embedder wins. The top ~10 configurations tie, and only bge-base at 250 and 400, MiniLM at 250 and Qwen at 400 are significantly worse.
+  - **Size:** Qwen3-Embedding-0.6B and EmbeddingGemma 2 (9–11× bge-small's size, 5–11 minutes to embed) buy nothing measurable.
+  - **Source:** on the human-written questions (`--source human`) bge-small at 250 ranks first (76.2%) and bge-small at 150 ninth (69.0%), while bge-base at 150 leads overall mainly through the LLM-written questions. All of these differences are ties.
+  
+  **Decision:** lock bge-small (cheapest, never significantly behind on any question source). Carry two chunk-size finalists, 150 and 250, through stages 2–3, and let stage 4 choose between them: they change what the answer model reads (~10 short passages against ~6 longer ones). While two chunk sizes are in play, rank with `--metric budget`.
 
 Why the LLM comes after the retrieval lock and is chosen together with `k_final`: retrieval decides what can be answered at all, and context recall does not depend on the LLM. But the best `k_final` does (a bigger model copes with more passages), so those two are swept together.
 

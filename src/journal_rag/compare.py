@@ -30,6 +30,9 @@ it pairs each reranked run with its own no-rerank baseline.
 `--metric judge` ranks answer runs by the judge's share of y verdicts (`judge_ok`, written by judge.py) and only
 shows runs that were judged; use it for §7 stages 4-6, where llm_model and k_final vary.
 
+`--source human` (or `llm`) ranks and tests on one question source only, recomputed from the per-question files;
+use it when the top rows tie, since LLM-written questions borrow the notes' wording and are easier to retrieve.
+
 `--sizes` prints a different table: one row per chunk settings x embed_model, with the number of chunks, the size of
 the chunks file and of the vectors, and the embedder's files in the Hugging Face cache (all from the latest run with
 that index; any split or question file).
@@ -84,7 +87,16 @@ def pct(x):
     return "" if pd.isna(x) else f"{100 * x:.1f}"
 
 
-def load_scores(results_dir, run_id, column="recall5"):
+def canon(value):
+    """One spelling per number, so "1200.0" and "1200" (or "8.0" and "8") count as the same setting."""
+    try:
+        f = float(value)
+    except ValueError:
+        return value
+    return str(int(f)) if f.is_integer() else str(f)
+
+
+def load_scores(results_dir, run_id, column="recall5", source=None):
     """Per-question scores of one run (`recall5`, `ctx_all` or `ctx_budget`) as a Series indexed by question id, or None
     if the file or column is missing. recall5 keeps the questions recall@5 counts; the context columns drop those
     without a score (unanswerable, or no expected phrases)."""
@@ -96,6 +108,10 @@ def load_scores(results_dir, run_id, column="recall5"):
         return None
     if column == "recall5":
         s = s[s["counted"] == "True"]
+    if source:   # human or llm; files from before the source column cannot be split
+        if "source" not in s.columns:
+            return None
+        s = s[s["source"] == source]
     return pd.to_numeric(s.set_index("id")[column], errors="coerce").dropna()
 
 
@@ -118,6 +134,8 @@ def main():
                     help="what to rank and test by (default recall5); context is tested within each k_final, "
                          "budget within each context_budget, judge over judged answer runs")
     ap.add_argument("--sizes", action="store_true", help="disk size per chunk settings x embed_model, then exit")
+    ap.add_argument("--source", choices=["human", "llm"],
+                    help="rank and test on the questions of one source only (from the per-question files)")
     args = ap.parse_args()
     context = args.metric != "recall5"
 
@@ -145,6 +163,12 @@ def main():
     # this table (results.csv keeps both).
     # context_budget is not a logged key (it changes the metric, not retrieval), so only budget mode tells budgets apart
     same_config = config_cols + (["context_budget"] if args.metric == "budget" and "context_budget" in df.columns else [])
+    # KB:DECISION the budget score does not depend on k_final, so budget mode treats runs that differ only in k_final as
+    # one configuration (otherwise a k_final=50 diagnostic run shows up as a duplicate row).
+    if args.metric == "budget":
+        same_config = [c for c in same_config if c != "k_final"]
+    for c in same_config:   # KB:GOTCHA numbers can be logged as "1200" or "1200.0"; one spelling, or dedupe misses them
+        df[c] = df[c].map(canon)
     if args.metric == "judge":   # before the dedupe, so a later retrieval-only run of a configuration cannot hide its judged one
         if "judge_acc" not in df.columns:
             sys.exit("no judged run on this question file: run judge.py on an answers run first.")
@@ -161,15 +185,18 @@ def main():
     # against the best row with the same value; otherwise "more text" would be read as "better embedder".
     group = (pd.to_numeric(df[group_col], errors="coerce") if group_col and group_col in df.columns
              else pd.Series(0, index=df.index))
+    results_dir = Path(args.results).parent
+    run_ids = df["run_id"] if "run_id" in df.columns else pd.Series("", index=df.index)
+    scores = {i: load_scores(results_dir, rid, per_question_col, args.source) for i, rid in run_ids.items()}
+    if args.source:   # the logged averages cover every question; recompute the ranked metric on this source only
+        df[metric_col] = pd.Series({i: (s.mean() if s is not None and len(s) else float("nan")) for i, s in scores.items()})
+        df[n_col] = pd.Series({i: (len(s) if s is not None else float("nan")) for i, s in scores.items()})
     # KB:GOTCHA the top row of each group is the reference for the tie test below, so tie_w_best is about the chosen
     # metric only, even though the other metric's column is shown.
     df = (df.assign(_group=group)
             .sort_values(["_group", metric_col], ascending=[True, False], kind="stable", na_position="last"))
 
     # paired bootstrap of every configuration against the best one in its group
-    results_dir = Path(args.results).parent
-    run_ids = df["run_id"] if "run_id" in df.columns else pd.Series("", index=df.index)
-    scores = {i: load_scores(results_dir, rid, per_question_col) for i, rid in run_ids.items()}
     diff, ci, tie = {}, {}, {}
     for _, g in df.groupby("_group", sort=False, dropna=False):
         best_i = g.index[0]
@@ -187,6 +214,10 @@ def main():
                 diff[i], ci[i] = f"{100 * mean:.1f}", f"{100 * lo:.1f} to {100 * hi:.1f}"
                 tie[i] = "yes" if lo <= 0 <= hi else "no"
 
+    if args.source:   # every other score column averages all questions; blank them so nothing mixes the two
+        for c in METRICS + cats + ["budget_chunks"]:
+            if c in df.columns and c != metric_col:
+                df[c] = float("nan")
     varying = [c for c in config_cols if df[c].nunique() > 1]   # only settings that differ get a column; the rest print once above the table
     out = df[varying].copy()
     out["recall5"] = df["recall5"].map(pct)
@@ -209,6 +240,8 @@ def main():
 
     print(f"{len(df)} configuration(s), split {args.split}, question file sha256 {sha}"
           + (f"  ({older} run(s) on older question files left out)" if older else ""))
+    if args.source:
+        print(f"{args.source}-written questions only: the ranked score and n are recomputed on them; other scores blank")
     print("ranked and tested by " + {
         "recall5": "recall@5; n = questions recall@5 counts",
         "context": "context recall, within each k_final; n = questions with expected phrases",
