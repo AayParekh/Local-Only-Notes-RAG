@@ -238,7 +238,8 @@ def judge_check_sheet(review, judged, questions):
     q, j = questions.set_index("id"), judged.set_index("id")
     rows = []
     for r in review.to_dict("records"):
-        if r["id"] not in j.index:
+        # KB:DECISION rows you have not reviewed are left out, so a partly reviewed run lists only real disagreements
+        if r["id"] not in j.index or r["verdict"].strip().lower() not in VERDICTS:
             continue
         cur = q.loc[r["id"]].to_dict() if r["id"] in q.index else {}
         then_q, then_e = r.get("question", ""), r.get("expected", "")
@@ -254,6 +255,8 @@ def judge_check_sheet(review, judged, questions):
                          question=now_q or then_q, expected_answer=now_e or then_e, key_phrases=cur.get("key_phrases", ""),
                          answer=r["answer"], judge_reason=j.at[r["id"], "reason"],
                          your_failure=r.get("failure", ""), judge_failure=j.at[r["id"], "failure"]))
+    if not rows:
+        sys.exit("no reviewed replies that the judge also graded: fill in verdicts in the review sheet first.")
     sheet = pd.DataFrame(rows)
     for c in CHECK_FILL:
         sheet[c] = ""
