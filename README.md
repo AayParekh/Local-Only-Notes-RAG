@@ -14,7 +14,7 @@ This README has two parts: **how to run it**, and **a timeline of how the system
 | Answer quality | in progress: the model is the bottleneck, not retrieval |
 | Holdout run, tools/agent loop, local web page | not started |
 
-Current config (`config.yaml`): `BAAI/bge-small-en-v1.5`, `chunk_tokens: 150`, `overlap_tokens: 50`, `search_method: dense`, `k_candidates: 50`, `k_final: 8`, `rerank_on: false`, answers from `qwen3.5:4b` through Ollama.
+Current config (`config.yaml`): `BAAI/bge-small-en-v1.5`, `chunk_tokens: 150`, `overlap_tokens: 50`, `search_method: dense`, `k_candidates: 50`, `k_final: 10`, `rerank_on: false`, answers from `gemma4:e4b` through Ollama (graded by `gemma4:12b`).
 
 ## Running it
 
