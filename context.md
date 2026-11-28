@@ -90,7 +90,7 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 
 **Config keys** (`config.yaml`; every run logs the ones in bold)
 
-`data_dir`, `questions_file`, **`embed_model`**, `llm_model`, **`chunk_tokens`**, **`overlap_tokens`**, **`header_on`**, **`search_method`** (dense | bm25 | hybrid), **`bm25_stem`**, **`k_candidates`**, **`rrf_k`**, `k_final`, `context_budget` (evaluation only; logged as a results column, not part of a configuration's identity). Planned: `rerank_on`, `include_kinds`, `agent_on`. Remove `date_filter_on` if still present. Add `rerank_on` and `k_final` to the logged keys when the reranker lands.
+`data_dir`, `questions_file`, **`embed_model`**, `llm_model`, **`chunk_tokens`**, **`overlap_tokens`**, **`header_on`**, **`search_method`** (dense | bm25 | hybrid), **`bm25_stem`**, **`k_candidates`**, **`rrf_k`**, `k_final`, `prompt_version` (generation variant, a key of `generate.PROMPTS`; logged, §7 stage 5), `context_budget` (evaluation only; logged as a results column, not part of a configuration's identity). Planned: `rerank_on`, `include_kinds`, `agent_on`. Remove `date_filter_on` if still present. Add `rerank_on` and `k_final` to the logged keys when the reranker lands.
 
 ## 5. Components
 
@@ -300,6 +300,15 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
     - The judge's 4 false passes here (1 in 90 on the blind check) and triage's 93% do not reopen triage: these questions were picked for disagreement, so they are the borderline ones.
 
   **Decision:** gemma4:e4b, 150 tokens, `k_final` 10 (on the chunk and budget ties, the current index and the smaller budget). Stage 5 starts from it.
+- **Stage 5 plan** (generation; baseline is the stage-4 winner run `20261127T174048`, `prompt_version` v1, judge 50.0%):
+  - **Where the room is:** 61 of 79 answerable questions have every key phrase in the 10 passages, but only 32 of those are judged y. The other 29 (17 p, 12 n; list 7, fact 7, opinion 6, pick 5, multi-note 4) had the answer in front of the model. Only 18 lack it in context. So the prompt and the passages are where the points are, mostly partly right replies.
+  - **Mechanics:** each variant is a new `prompt_version` in `generate.PROMPTS` (system prompt, passage layout, text cleanup), logged like any config key so `compare --metric judge` keeps it apart from v1. A version is never edited once run. One run: `evaluate --answers --set prompt_version=vN`, then `judge --run <id>`, ~13 minutes.
+  - **Variants, in this order, each one change against the current best:**
+    1. **Complete answers (v2):** rule 1's 25-word cap fights the list rule (all items = y; the KB:LIMIT in `generate.py`). Allow a list, ask for every item the passages state and none they do not (the invented items found in the owner's review).
+    2. **Passage order:** best passage last, nearest the question; or grouped by note in date order (helps pick questions that need the newest entry).
+    3. **URL and image-link cleanup** in the text sent to the model only, so the index and stages 1–3 stay valid.
+  - **Reading:** a variant is kept only if it beats the current best outside the tie (~5 points); on a tie keep the simpler prompt. Look at per-category judge_acc too: a variant aimed at lists may move list questions alone. For a variant that wins or ties for the lead, hand-check the questions where its verdicts differ from the current best's, as in stage 4 (the judge is still the answer model's family).
+  - Prompt variants are written after reading dev failures, so dev scores flatter them; the holdout (stage 7) is the check.
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 

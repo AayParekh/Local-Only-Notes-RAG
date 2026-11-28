@@ -46,7 +46,12 @@ from journal_rag.config import (
     RESULTS_PATH,
 )
 from journal_rag.embed import load_index
-from journal_rag.generate import answer_question, ANSWER_TOKEN_CAP, CUT_OFF, SYSTEM
+from journal_rag.generate import (
+    answer_question,
+    ANSWER_TOKEN_CAP,
+    CUT_OFF,
+    system_prompt,
+)
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
 from journal_rag.scoring import answer_ok
 from journal_rag.search import search
@@ -165,7 +170,7 @@ def as_float(flags):
 def run_signature(cfg, args, q_hash):
     """Everything that makes two answer runs comparable; --resume refuses to continue a run where any of it differs."""
     return {**{k: cfg[k] for k in LOGGED_KEYS}, "answer_token_cap": ANSWER_TOKEN_CAP,
-            "prompt_sha": hashlib.sha256(SYSTEM.encode()).hexdigest()[:12],
+            "prompt_sha": hashlib.sha256(system_prompt(cfg).encode()).hexdigest()[:12],
             "kinds": args.kinds or "all", "split": args.split, "questions_sha": q_hash}
 
 

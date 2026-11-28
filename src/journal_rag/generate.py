@@ -11,8 +11,8 @@ from journal_rag.search import search
 # Say 'NOT FOUND' rather than guess
 # KB:SPEC (§5.6) prototype. Known failure modes: more passages can hurt (3 right, 5 hedged, 8 NOT FOUND on one fact question),
 # wrong citation numbers, "NOT FOUND" appended to a long answer, partial answers to broad "what did I do" questions.
-# KB:TODO (§5.6, step 10) generation fixes: k_final, passage order, URL cleanup, prompt, stricter NOT FOUND scoring.
-SYSTEM = (
+# KB:TODO (§7 stage 5) generation fixes: prompt, passage order, URL cleanup, each as a new prompt_version.
+SYSTEM_V1 = (
     "You answer questions about the user's personal notes. "
     "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
     "Rules:\n"
@@ -23,6 +23,17 @@ SYSTEM = (
     "4. If the passages do not contain the answer, reply with exactly: NOT FOUND\n"
     "5. If passages conflict, say so and cite both. Never guess."
 )
+
+# KB:DECISION (§7 stage 5) config `prompt_version` names the whole generation variant (system prompt, and later passage
+# order and URL cleanup), so compare tells stage-5 runs apart. Never edit a version once a run used it; add a new one.
+PROMPTS = {"v1": SYSTEM_V1}
+
+
+def system_prompt(cfg):
+    version = cfg["prompt_version"]
+    if version not in PROMPTS:
+        raise SystemExit(f"prompt_version {version!r} is not defined in generate.PROMPTS ({', '.join(PROMPTS)})")
+    return PROMPTS[version]
 
 # KB:DECISION (§5.6) length is limited by the prompt (rule 1: answer under 25 words, citations not counted), because the model
 # can plan for it. The token cap below is only a guard against a runaway reply, set high so it never cuts a normal answer's
@@ -101,7 +112,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     r = client().chat(
         model=cfg["llm_model"],
         messages=[
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": system_prompt(cfg)},
             {"role": "user", "content": build_prompt(question, passages)},
         ],
         # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.

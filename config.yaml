@@ -5,6 +5,7 @@ questions_file: "~/Documents/journal-data/eval/questions.csv"   # optional; defa
 # models
 embed_model: "BAAI/bge-small-en-v1.5"
 llm_model: "gemma4:e4b"     # KB:DECISION (§7 stage 4) led qwen3.5:9b on the judge and on the hand tie-break
+prompt_version: "v1"        # KB:SPEC (§7 stage 5) generation variant, a key of generate.PROMPTS
 judge_model: "gemma4:12b"   # KB:DECISION (§7) judge.py grades answers with it; must not be a candidate answer model
 
 # chunking

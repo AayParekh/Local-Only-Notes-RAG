@@ -51,7 +51,7 @@ VERDICT_COLUMNS = {"mine": "My verdict", "judge": "Judge verdict", "phrase": "Ph
 LIST_COLUMNS = {**VERDICT_COLUMNS, "reason": "Judge reason"}
 NONE = "none"   # not "-": the viewer renders score values as markdown, and "-" becomes a bullet
 # KB:GOTCHA run metadata shown in the viewer's header; values come from the run's row in results.csv when it has one.
-RUN_KEYS = ["llm_model", "chunk_tokens", "k_final", "embed_model", "search_method", "rerank_on", "split", "commit"]
+RUN_KEYS = ["llm_model", "prompt_version", "chunk_tokens", "k_final", "embed_model", "search_method", "rerank_on", "split", "commit"]
 
 
 # KB:GOTCHA the viewer's sample list fills its Answer column from a score's `answer`, and a replayed reply has no model

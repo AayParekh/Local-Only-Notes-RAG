@@ -38,6 +38,7 @@ from journal_rag.config import (
     keep_awake,
     load_config,
     LOGGED_KEYS,
+    OLD_ROW_DEFAULTS,
     RESULTS_PATH,
 )
 from journal_rag.judge import unload_others
@@ -75,7 +76,8 @@ def cell_cfg(cfg, model, size, k):
 
 def matches(rec, ccfg, q_hash):
     """A results row or a partial run's signature that was made with exactly these settings and question file."""
-    return (all(k in rec and same(rec[k], ccfg[k]) for k in LOGGED_KEYS)
+    # rows and signatures written before a key was logged get its old value, as in compare.py
+    return (all(same(rec.get(k) or OLD_ROW_DEFAULTS.get(k, ""), ccfg[k]) for k in LOGGED_KEYS)
             and same(rec.get("questions_sha", ""), q_hash) and same(rec.get("split", ""), SPLIT)
             and same(rec.get("kinds", KINDS) or KINDS, KINDS))
 
