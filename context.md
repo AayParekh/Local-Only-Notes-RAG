@@ -291,6 +291,15 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 - **The owner's judge-check notes** pointed to one cause. 7 of 13 asked whether a reply needs every item of a list reference (the owner had passed some partial lists, the judge had not), and 6 said a reply invented items or the reference was incomplete. The list rule is now all items = y, partial = p (§5.7), the judge's rubric already. Some of the judge's false fails above are therefore partial lists it graded by that rule.
   
   **Reference fix before the rest of stage 4:** every list question, dev and holdout, gets a complete reference written from the notes alone, without looking at any reply or score (`expected_answer` only; `key_phrases` stay as they are, since they drove stages 1–3). Completing a reference makes the question harder for every run, so it favours none. The question hash changes, so all 12 stage-4 runs, run 1 included, are scored on the fixed file.
+- **Stage 4** (question file `bfb1c426b2a5`; qwen3.5:4b, qwen3.5:9b, gemma4:e4b × 150:10, 150:20, 250:6, 250:12, 12 runs; judged by gemma4:12b; `compare --metric judge`):
+  - **Chunk size and budget:** no difference (pooled +0.6 and +0.9 points, both intervals include 0).
+  - **Model (judge_acc, mean of 4 runs):** gemma4:e4b 50.3%, qwen3.5:9b 46.7%, qwen3.5:4b 43.3%. e4b leads but ties 9b, and it shares the judge's family, so the tie went to a hand review.
+  - **Hand tie-break** at 150:10 (`20261127T174048` e4b, `20261127T235642` 9b): the 17 questions where the judge's verdicts for the two models differ (judge: e4b y on 11, 9b on 6, i.e. e4b's whole +5), reviewed by hand on both runs, then `judge-check`.
+    - Owner y: e4b 10 of 15 settled, 9b 4 of 15. On the 13 settled for both, e4b alone is right on 7, 9b alone on 3 (both y 1, neither 2). The 4 unsettled (e4b q105 q130, 9b q20 q89) can only widen it: on e4b's two, 9b is not y; on 9b's two, e4b is y. Hand margin +4 to +8 of 90, against the judge's +5.
+    - No sign of family favour: judge false passes 2 on each model, false fails 1 on e4b, 0 on 9b. 7 to 3 alone is not significant (sign test p ≈ 0.34); it agrees with the judge's lead over all 4 cells.
+    - The judge's 4 false passes here (1 in 90 on the blind check) and triage's 93% do not reopen triage: these questions were picked for disagreement, so they are the borderline ones.
+
+  **Decision:** gemma4:e4b, 150 tokens, `k_final` 10 (on the chunk and budget ties, the current index and the smaller budget). Stage 5 starts from it.
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 
@@ -314,8 +323,8 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 7 | Baseline run, go/no-go | next |
 | 8 | Experiments via `sweep.py` / `compare.py`: redone top-down on the new dev set (§7 stages 0–3b) | in progress |
 | 9 | Reranker | done on the old set (off); re-tested in §7 stage 3 |
-| 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | done: blind check on the first stage-4 run; spot checks on the other answer models due |
-| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | planned |
+| 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | done: blind check on the first stage-4 run; e4b vs 9b hand tie-break (stage 4) |
+| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | in progress: stage 4 done (gemma4:e4b, 150, `k_final` 10) |
 | 11 | Tools, phase A | planned |
 | 12 | Agent loop, phase B | planned |
 | 13 | Holdout run, write-up, README with a small synthetic notes set | planned |
