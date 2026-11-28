@@ -24,9 +24,27 @@ SYSTEM_V1 = (
     "5. If passages conflict, say so and cite both. Never guess."
 )
 
+# KB:DECISION (§7 stage 5, variant 1) v2 = v1 plus complete answers: v1's 25-word cap fought the list rule (all items = y,
+# §5.7) and the owner's review found invented list items. Rules 1-2 are new; 3-6 are v1's 2-5 (3 adds "or list item").
+SYSTEM_V2 = (
+    "You answer questions about the user's personal notes. "
+    "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
+    "Rules:\n"
+    "1. If the question has one answer, keep the answer itself under 25 words. "
+    "If it asks for several things (a list, all of something, every time something happened), "
+    "or its answer needs facts from several passages, give every item the passages state, one per line, "
+    "with no word limit. The citation numbers and quotes do not count toward any limit.\n"
+    "2. Include only what the passages state. Never add an item that is not in them, even if it seems likely.\n"
+    "3. After each claim or list item, cite the passage number in square brackets, like [2].\n"
+    "4. With each citation, include a short exact quote from that passage "
+    'in double quotes, under 12 words, like [2] "exact words from the passage".\n'
+    "5. If the passages do not contain the answer, reply with exactly: NOT FOUND\n"
+    "6. If passages conflict, say so and cite both. Never guess."
+)
+
 # KB:DECISION (§7 stage 5) config `prompt_version` names the whole generation variant (system prompt, and later passage
 # order and URL cleanup), so compare tells stage-5 runs apart. Never edit a version once a run used it; add a new one.
-PROMPTS = {"v1": SYSTEM_V1}
+PROMPTS = {"v1": SYSTEM_V1, "v2": SYSTEM_V2}
 
 
 def system_prompt(cfg):
@@ -37,8 +55,9 @@ def system_prompt(cfg):
 
 # KB:DECISION (§5.6) length is limited by the prompt (rule 1: answer under 25 words, citations not counted), because the model
 # can plan for it. The token cap below is only a guard against a runaway reply, set high so it never cuts a normal answer's
-# citations (25 words plus ten cited quotes is ~300 tokens). A reply that hits it is flagged (CUT_OFF), never silently scored.
-# KB:LIMIT rule 1 also applies to list and multi-note questions, which may need more than 25 words; check them in the replies.
+# citations (25 words plus ten cited quotes is ~300 tokens; a v2 list of 20 cited items ~600). A reply that hits it is
+# flagged (CUT_OFF), never silently scored.
+# KB:LIMIT in v1, rule 1 also caps list and multi-note answers at 25 words; v2 lifts it for them (watch `truncated`).
 # Thinking mode spends the cap on thinking, so it gets more.
 ANSWER_TOKEN_CAP = 1024
 THINK_TOKEN_CAP = 2048
