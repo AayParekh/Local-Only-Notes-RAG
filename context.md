@@ -11,6 +11,7 @@ Status markers: **[done]** built and run, **[code written]** code exists but not
 - Eval harness, sweep tool and comparison table; every configuration scored on the same questions.
 - Deterministic tools (`read_note`, `grep`, `extract_numbers`) and an optional agent loop.
 - A local-only web page.
+- Side project, outside the main plan and its eval: tag suggestions (§12).
 
 **Out of scope for now**
 - Dates, time filters, event calendars.
@@ -418,3 +419,24 @@ No hour estimates: v1's were guesses and the actual path has changed.
 - A short write-up: results table, what helped, what did not, failure analysis by category.
 - A README with a small synthetic notes set so someone else can run it (no real notes).
 - Optional: the local web page.
+
+## 12. Side project: tag suggestions
+
+A diversion from the main plan, after the approach in Vicki Boykis's "Tagging my blog posts with BERTopic and LLMs" (May 2026): cluster the notes into topics, turn the topics into a fixed tag vocabulary by hand, then have a model pick tags for each note from that vocabulary. It does not touch retrieval, the eval, or any §7 stage.
+
+**Decisions**
+- **Tags live in a separate file** (`<data>/tags/suggestions.csv`). Nothing writes into the notes; you copy tags into notes by hand. Editing notes changes `embed_text`, the embedding cache key and the eval's gold notes.
+- **Tags are not used in retrieval** for now. A tag filter or boost would be a new retrieval experiment (§7), not part of this.
+- **Local only (§2).** The post's author pasted cluster output into a hosted chat and ran tagging through a hosted agent; here both steps run through Ollama (`ensure_local`), and Claude Code never sees cluster keywords, labels or suggestions (they are note-derived). The scripts print counts only.
+- **BERTopic is a pipeline, not an embedder.** It runs UMAP, HDBSCAN and c-TF-IDF over vectors from any embedder; here it gets the cached `embed_model` vectors (`--embed-model` to try another from stage 1), so nothing is re-embedded.
+- **Personal notes only by default**: book highlights would produce topics about the books.
+- **Existing tags** are inline `#tags`, not nested. One tag ignores case, `-` and `_` (`#personalFinance` = `#personal-finance`). `#readingHighlights` is the `kind` marker, not a tag. Vocabulary names must work as inline hashtags, so topic names are hyphenated (`home-repair`).
+- **The model never sees hashtags**: they are removed from the title and text it reads, so it tags from content alone. That treats tagged and untagged notes alike and keeps it from copying tags in the recall check.
+
+**Steps**
+1. `topics.py` **[code written]**: counts existing tags (`hashtags.csv`), then clusters the chunks of the current chunks file (UMAP 5-d, HDBSCAN `min_cluster_size` 15, `min_samples` 5, fixed seed). `judge_model` names each topic from its keywords and the 3 chunks nearest its centre. Writes `topics.csv`, `chunk_topics.parquet` and `vocabulary_draft.yaml` to `<data>/tags/`. The draft starts with existing tags on 3+ notes, merges a topic into the existing tag of the same name, and marks every other topic with `similar_existing` (the existing tag most common in its notes). Topics drawn from fewer than 3 notes are left out of the draft, because overlapping chunks let one long note form a topic by itself.
+2. You write `<data>/tags/vocabulary.yaml` from the draft (about 15–30 tags, one level, each with a one-line description; optional `topics:` ids link a tag to clusters).
+3. `tag.py` **[code written]**: the tag agent. `llm_model` picks 0–5 tags per note from the vocabulary. It reads the first 1,500 words of the note (hashtags removed). It also gets, as a hint, the tags whose topics hold ≥25% of the note's chunks (`--no-hints` turns this off). Ollama structured output limits the reply to the vocabulary. The script resumes where it stopped. Columns: `existing_tags`, `new_tags` (the suggestions the note lacks, as `#a #b` to paste), and `cluster_tags`, which doubles as a no-LLM baseline.
+4. **Check** **[code written]**: existing tags serve as hand labels. `tag.py` reports recall on them, for the agent and for the cluster baseline, overall and per tag in `<out>_recall.csv`. Clustering saw the hashtags (they are in the embedded text), so recall with hints is flattered; run `--no-hints --out suggestions_nohints.csv` for the clean number. **[planned]** Precision cannot come from existing tags (a note may lack a tag that fits). For precision, hand-check the `new_tags` of ~30 notes.
+
+Tested end to end on a synthetic 90-note set only (5 themes recovered; existing tags merged into the draft; ~1.5 s per note with gemma4:e4b).

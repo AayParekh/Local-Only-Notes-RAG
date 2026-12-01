@@ -78,6 +78,7 @@ Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DEC
 | `review_answers.py` | your own verdicts on model replies, and how the automatic scorer and the judge compare |
 | `judge.py` | a local model grades replies against your reference answers (y / p / n) |
 | `textnorm.py` | text matching rules shared by the scorer and the validator |
+| `topics.py`, `tag.py` | side project (spec §12): BERTopic topics, then a local model suggests tags per note from your vocabulary |
 
 ## Timeline
 
