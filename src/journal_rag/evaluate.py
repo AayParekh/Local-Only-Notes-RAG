@@ -26,11 +26,16 @@ recall@5 averages and reported at recall@20 and recall@50 instead.
 Privacy: prints ids, counts and scores only. last_run.csv (ids and ranks) and answers_last.csv (the
 model's replies) go to the private data folder; eval/results.csv and eval/per_question/<run_id>.csv have
 settings, ids and scores, no text. compare.py pairs the per-question files to test differences.
+
+Speed and tokens are logged too: search_ms (median ms per retrieval search) always; with --answers, per reply the
+seconds and Ollama's prompt and reply token counts, and per run answer_s (median seconds per reply), prompt_tokens and
+reply_tokens (means), reply_tok_s (generation speed) and llm_params_b. They depend on what else the laptop is doing.
 """
 import argparse
 import hashlib
 import json
 import sys
+import time
 
 import pandas as pd
 
@@ -50,6 +55,7 @@ from journal_rag.generate import (
     answer_question,
     ANSWER_TOKEN_CAP,
     CUT_OFF,
+    model_params_b,
     variant_sha,
 )
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
@@ -102,9 +108,11 @@ def score_retrieval(q, cfg, model, chunks, vecs, kinds):
     rows = []
     for r in q[q["category"] != UNANSWERABLE].itertuples():
         gold = [n for n in r.answer_note_ids.split(";") if n]
+        t0 = time.perf_counter()
         hits = search(r.question, cfg, model, chunks, vecs, top_k=K_MAX, kinds=kinds)
+        search_ms = 1000 * (time.perf_counter() - t0)
         ranked = [chunks.at[i, "note_id"] for i, _ in hits]
-        rows.append(dict(id=r.id, category=r.category, split=r.split, need=r.needs, n_gold=len(gold),
+        rows.append(dict(id=r.id, category=r.category, split=r.split, need=r.needs, n_gold=len(gold), search_ms=search_ms,
                          # KB:LIMIT ceiling = best possible recall@5; below 100% means recall@5 is not comparable
                          ceiling_limited=r.needs == "all" and len(gold) > K_HEADLINE,
                          **rank_metrics(r.needs, gold, ranked)))
@@ -174,12 +182,19 @@ def run_signature(cfg, args, q_hash):
             "kinds": args.kinds or "all", "split": args.split, "questions_sha": q_hash}
 
 
+STAT_COLS = ["wall_s", "gen_s", "load_s", "prompt_tokens", "reply_tokens"]   # generate.reply_stats, per reply
+ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", *STAT_COLS, "answer"]
+
+
 def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
     """Answer every question, appending each row to `partial` the moment it is done, so a stall or Ctrl-C loses one reply."""
     old = pd.read_csv(partial, dtype=str, keep_default_na=False) if partial.exists() else None
     # KB:GOTCHA rows are appended without a header, so a partial file written before the route column cannot take new rows
     if old is not None and "route" not in old.columns:
         sys.exit(f"{partial.name} predates the route column; it cannot be resumed. Start the run again.")
+    # a partial file from before the speed columns gets them blank (replies made then were not timed), so rows still line up
+    if old is not None and list(old.columns) != ANSWER_COLS:
+        old.reindex(columns=ANSWER_COLS, fill_value="").to_csv(partial, index=False)
     done = old["id"].tolist() if old is not None else []
     if done:
         print(f"  resuming: {len(done)} of {len(q)} already answered")
@@ -187,24 +202,26 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
         if r.id in done:
             continue
         try:
-            reply, _, _, problems, label = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
+            reply, _, _, problems, label, stats = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
         except (Exception, KeyboardInterrupt) as e:   # a timeout, Ollama down, out of memory, or you pressing Ctrl-C
             sys.exit(f"\nstopped at {r.id} ({len(done)} of {len(q)} saved): {type(e).__name__} {e}\n"
                      f"fix the cause (see README: free memory, is Ollama running?), then continue with:  --answers --resume {run_id}")
         ok = answer_ok(reply, r.category, phrases_of(r))
         cut = any(p.startswith(CUT_OFF) for p in problems)
         verdict = "judge" if ok is None else ("correct" if ok else "WRONG")
-        print(f"  {r.id:<8}{verdict:<9}citations {'ok' if not problems else 'FLAGGED'}"
+        print(f"  {r.id:<8}{verdict:<9}citations {'ok' if not problems else 'FLAGGED'}  {stats['wall_s']:5.1f} s"
               + (f"  routed {label}" if label else "") + ("  (reply cut off at the token cap)" if cut else ""))
         row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
-                                 citations_ok=not problems, truncated=cut, route=label, answer=reply)])
+                                 citations_ok=not problems, truncated=cut, route=label,
+                                 **{c: round(stats[c], 3) for c in STAT_COLS}, answer=reply)])[ANSWER_COLS]
         row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
         done.append(r.id)
     ans = pd.read_csv(partial, dtype=str, keep_default_na=False)
     for c in ("citations_ok", "truncated"):
         ans[c] = ans[c].eq("True")
     ans["correct"] = ans["correct"].map(lambda s: {"True": True, "False": False}.get(s))   # "" (judge-only) -> None
-    return ans.set_index("id").loc[q["id"]].reset_index()[["id", "category", "split", "correct", "citations_ok", "truncated", "route", "answer"]]
+    ans[STAT_COLS] = ans[STAT_COLS].apply(pd.to_numeric, errors="coerce")
+    return ans.set_index("id").loc[q["id"]].reset_index()[ANSWER_COLS]
 
 
 def by_category(df, col, mask=None):
@@ -276,6 +293,7 @@ def main():
     print(f"  recall@{K_HEADLINE}  {fmt(ret.loc[normal, f'recall{K_HEADLINE}'].mean())}   over {normal.sum()} questions"
           + (f"   (left out, ceiling below 100%: {', '.join(capped['id'])})" if len(capped) else ""))
     print(f"  MRR       {ret['mrr'].mean():6.3f}   over {len(ret)} questions")
+    print(f"  search    {ret['search_ms'].median():6.0f} ms per question (median)")
     for _, r in capped.iterrows():
         print(f"  {r['id']:<8}  needs all of {r['n_gold']} notes (max recall@5 {K_HEADLINE / r['n_gold']:.0%}): "
               + ", ".join(f"recall@{k} {r[f'recall{k}']:.0%}" for k in K_WIDE))
@@ -314,7 +332,9 @@ def main():
                split=args.split, kinds="+".join(args.kinds) if args.kinds else "all",
                **{k: cfg[k] for k in LOGGED_KEYS}, questions_sha=q_hash, n_questions=len(q),
                n_retrieval=len(ret), **{f"recall{K_HEADLINE}": ret.loc[normal, f"recall{K_HEADLINE}"].mean()},
-               n_recall5=int(normal.sum()), mrr=ret["mrr"].mean(), n_capped=len(capped), **sizes)
+               n_recall5=int(normal.sum()), mrr=ret["mrr"].mean(), n_capped=len(capped), **sizes,
+               # KB:DECISION median, not mean: the first search also builds lazy state (e.g. the BM25 index)
+               search_ms=ret["search_ms"].median())
     for k in K_WIDE:
         row[f"capped_recall{k}"] = capped[f"recall{k}"].mean() if len(capped) else None
     for c in r5:
@@ -359,13 +379,26 @@ def main():
             print(f"  {c:<13}{(ans['category'] == c).sum():>3}  {fmt(v)}")
         row.update(answer_acc=scored["correct"].mean(), citations_ok=ans["citations_ok"].mean(), n_answers=len(ans),
                    **{f"answer_acc_{c}": v for c, v in acc.items()})
+        # KB:DECISION answer_s is the median reply time: the first reply also loads the model (and a resumed run's
+        # replies span two sittings). reply_tok_s = reply tokens / generation seconds, over the run.
+        timed = ans.dropna(subset=["wall_s"])
+        if len(timed):
+            row.update(answer_s=timed["wall_s"].median(), prompt_tokens=timed["prompt_tokens"].mean(),
+                       reply_tokens=timed["reply_tokens"].mean(),
+                       reply_tok_s=timed["reply_tokens"].sum() / timed["gen_s"].sum() if timed["gen_s"].sum() else None,
+                       llm_params_b=model_params_b(cfg["llm_model"]))
+            print(f"  speed: {row['answer_s']:.1f} s per reply (median), {row['prompt_tokens']:.0f} prompt and "
+                  f"{row['reply_tokens']:.0f} reply tokens (mean), "
+                  f"{row['reply_tok_s'] or 0:.1f} reply tokens/s; search {row['search_ms']:.0f} ms (median)")
 
     # KB:PRIVACY ids and numbers only, so this file is safe to commit. `counted` = in the recall@5 average (see ceiling rule above).
     per_q = ret[["id", "category", f"recall{K_HEADLINE}", "mrr"]].assign(counted=normal)
     per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov", "ctx_budget", "budget_chunks", "gold_all"]], on="id", how="left")
     if args.answers:
         # answers also cover unanswerable questions; route is the router's label (ids and labels only), blank if not routed
-        per_q = per_q.merge(ans[["id", "correct", "route"]], on="id", how="outer")
+        # plus each reply's seconds and token counts (numbers only)
+        per_q = per_q.merge(ans[["id", "correct", "route", "wall_s", "prompt_tokens", "reply_tokens"]]
+                            .rename(columns={"wall_s": "answer_s"}), on="id", how="outer")
     if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name
         per_q["source"] = per_q["id"].map(q.set_index("id")["source"])
     PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)

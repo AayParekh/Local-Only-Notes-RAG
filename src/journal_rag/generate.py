@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import re
+import time
 
 import ollama
 
@@ -207,10 +208,32 @@ def build_context(question, cfg, chunks, hits):
     return v["list_system"], [note_text, *rest], label
 
 
+def model_params_b(name):
+    """The answer model's parameter count in billions, from `ollama show` (e.g. "8.1B" -> 8.1), or None."""
+    # KB:GOTCHA gemma4:e4b reports 8.1B: "e4b" is 4B *effective* (per-layer embeddings), the full count is what loads.
+    try:
+        m = re.fullmatch(r"([\d.]+)\s*([MB])", (client().show(name).details.parameter_size or "").strip().upper())
+    except Exception:   # Ollama not running, or no such model
+        return None
+    return None if m is None else float(m[1]) * (1e-3 if m[2] == "M" else 1)
+
+
+def reply_stats(r, started):
+    """Speed and token counts of one answer, from Ollama's reply metadata (ns durations) and the wall clock."""
+    # KB:GOTCHA prompt_tokens is what Ollama evaluated: a prompt prefix still in its KV cache (the shared system prompt)
+    # is not re-counted, so it can read low after the first question. Reply tokens include thinking when think=True.
+    # wall_s covers search, the router call (v3) and generation; the router's own tokens are not counted.
+    ns = lambda key: (r.get(key) or 0) / 1e9
+    return dict(wall_s=time.perf_counter() - started, gen_s=ns("eval_duration"), load_s=ns("load_duration"),
+                prompt_tokens=r.get("prompt_eval_count") or 0, reply_tokens=r.get("eval_count") or 0)
+
+
 # Answer the question using the passages, and check that the citations are valid. Returns the answer text, the hits
-# (index and score), the passages sent, a list of problems with the citations, and the router's label ("" if not routed).
+# (index and score), the passages sent, a list of problems with the citations, the router's label ("" if not routed),
+# and the reply's speed and token counts (reply_stats).
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
                     k=None, chunk_ids=None):
+    started = time.perf_counter()
     # KB:GOTCHA chunk_ids bypasses retrieval (debugging aid, `--chunk-ids`); it ignores kinds and k.
     # If the keyword is in other chunks of the hit's note but not the one sent, search ranked the note right and generation got the wrong
     # piece. If the keyword is in the chunk sent and the model still says NOT FOUND, the problem is the prompt or model; try --think.
@@ -236,7 +259,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     problems = check_citations(text, passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")
-    return text, hits, passages, problems, label
+    return text, hits, passages, problems, label, reply_stats(r, started)
 
 
 def main():
@@ -251,7 +274,7 @@ def main():
 
     cfg = load_config()
     model, chunks, vecs = load_index(cfg)
-    text, hits, passages, problems, label = answer_question(
+    text, hits, passages, problems, label, stats = answer_question(
         args.question, cfg, model, chunks, vecs, args.kinds, args.think, args.k, args.chunk_ids)
 
     print("\nANSWER\n" + text)
@@ -261,6 +284,8 @@ def main():
     # KB:PRIVACY (§2) the answer and titles always print; use --chars 0 to hide passage text before pasting output anywhere.
     print(f"\nPROMPT VERSION: {cfg['prompt_version']}" + (f", routed as {label}" if label else ""))
     print(f"PASSAGES SENT: {len(passages)}")
+    print(f"TIME: {stats['wall_s']:.1f} s ({stats['load_s']:.1f} s loading the model); "
+          f"{stats['prompt_tokens']} prompt tokens, {stats['reply_tokens']} reply tokens")
     shown = hits
     if label == "list":   # passage [1] is the top hit's note (or the window around it); the rest are the other ranked chunks
         row = chunks.loc[hits[0][0]]

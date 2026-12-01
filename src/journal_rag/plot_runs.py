@@ -7,7 +7,7 @@
 
 One point per row, in the order the rows were logged. Scores: recall@5, context recall within the token budget, context
 recall at k_final, and the judge's accuracy (answer runs only); the page switches between them with buttons and each
-gets its own PNG (eval/plots/runs_<score>.png). Shaded bands are stages (STAGES below); dashed lines mark a change of
+gets its own transparent PNG (eval/plots/runs_<score>.png). Shaded bands are stages (STAGES below); dashed lines mark a change of
 question file, and scores on either side of one are not comparable (a different question set, or fixed references).
 Each chart starts at the first stage with that score. Each stage's winners (WINNERS below) are blue and labelled;
 every other run is gray. On the page, hover a point for its settings; a table sits below. The October runs are hidden
@@ -46,9 +46,10 @@ METRICS = [("recall5", "recall@5"), ("context_budget_all", "context recall, budg
            ("context_all", "context recall, k_final"), ("judge_acc", "judge accuracy")]
 SHOWN_KEYS = ["embed_model", "chunk_tokens", "search_method", "rerank_on", "k_candidates", "k_final", "llm_model",
               "prompt_version"]
-# light-theme colors, the same as the page's (PNGs are light only)
-INK, INK2, GRID, AXIS, BAND, WINNER, OTHER = ("#191919", "#666666", "#e7e7e7", "#c2c2c2", "#f3f3f3", "#257de0",
-                                              "#8f8f8f")
+# KB:DECISION PNGs are transparent, so every color must read on white and on a dark page alike: mid-gray inks
+# (>= 3:1 on both), translucent bands and grid, no white rings or label boxes. The page has its own light/dark colors.
+INK, INK2, WINNER, OTHER = "#7a7a7a", "#8c8c8c", "#3a86e0", "#8c8c8c"
+GRID, AXIS, BAND = (0.5, 0.5, 0.5, 0.22), (0.5, 0.5, 0.5, 0.55), (0.5, 0.5, 0.5, 0.10)
 
 
 def stage_of(ts):
@@ -116,13 +117,19 @@ def write_pngs(runs, out_dir, split):
         others = [(i, r["scores"][key]) for i, r in pts if not r["winner"]]
         winners = [(i, r["scores"][key], r["winner"]) for i, r in pts if r["winner"]]
         if others:
-            ax.scatter(*zip(*others), s=26, color=OTHER, edgecolors="white", linewidths=1, zorder=3)
-        for i, v, name in winners:
-            ax.scatter([i], [v], s=70, color=WINNER, edgecolors="white", linewidths=1.5, zorder=4)
-            ax.annotate(name, (i, v), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=8, color=INK,
-                        zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
+            ax.scatter(*zip(*others), s=26, color=OTHER, edgecolors="none", zorder=3)
+        lo = y_floor([r["scores"][key] for _, r in pts])
         ax.set_xlim(-0.5, len(runs_k) - 0.5)
-        ax.set_ylim(y_floor([r["scores"][key] for _, r in pts]), 1.0)
+        ax.set_ylim(lo, 1.0)
+        # no label box (the PNG is transparent), so a label rises above any point it would cover, with a leader line
+        half = 0.55 / (12 * 0.94 / len(runs_k))   # ~0.55 in, half a label's width, in runs
+        for i, v, name in winners:
+            ax.scatter([i], [v], s=70, color=WINNER, edgecolors="none", zorder=4)
+            top_v = max([v] + [w for j, r in pts if abs(j - i) <= half for w in [r["scores"][key]]])
+            ty = top_v + 0.035 * (1.0 - lo)
+            ax.annotate(name, (i, v), xytext=(i, ty), textcoords="data", ha="center", va="bottom", fontsize=8,
+                        color=INK, weight="bold", zorder=5,
+                        arrowprops=dict(arrowstyle="-", color=INK2, lw=0.6, shrinkA=1, shrinkB=4) if top_v > v else None)
         ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
         ax.yaxis.grid(color=GRID, lw=1)
         ax.set_axisbelow(True)
@@ -135,12 +142,12 @@ def write_pngs(runs, out_dir, split):
         ax.set_xlabel("run #", loc="right")
         ax.legend(handles=[Line2D([], [], ls="", marker="o", ms=8, color=WINNER, label="stage winner (locked)"),
                            Line2D([], [], ls="", marker="o", ms=5, color=OTHER, label="other run")],
-                  loc="upper left", bbox_to_anchor=(0, -0.07), ncol=2, frameon=False)
+                  loc="upper left", bbox_to_anchor=(0, -0.07), ncol=2, frameon=False, labelcolor=INK2)
         fig.text(0.05, 0.955, f"{label} by run", fontsize=13, weight="bold", color=INK)
         fig.text(0.99, 0.955, f"{split} split · dashed line = new question file, not comparable across it",
                  ha="right", color=INK2)
         path = out_dir / f"runs_{key}.png"
-        fig.savefig(path, facecolor="white")
+        fig.savefig(path, transparent=True)
         plt.close(fig)
         paths.append(path)
     return paths
