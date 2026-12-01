@@ -6,7 +6,7 @@
     uv run python -m journal_rag.review_answers init --run 20261017T222108
     uv run python -m journal_rag.review_answers init --carry-from 20261017T222108   # reuse verdicts for unchanged replies
 
-The sheet is <data>/eval/reviews/<run_id>.csv, one row per question, with the question, the reference
+The sheet is <data>/eval/reviews/<run_id>_reviewed.csv, one row per question, with the question, the reference
 answer and the model's reply next to each other so you can judge in a spreadsheet. Fill in:
     verdict   y = the reply is right, p = partly right, n = wrong (or NOT FOUND when it could have answered;
               for an unanswerable question, y means it correctly declined)
@@ -25,7 +25,8 @@ failed (the number that matters most), how often it fails one you passed, and th
 
 `judge-check` writes <data>/eval/reviews/<run_id>_judge_check.csv: per reply your verdict, the judge's, its reason, the
 phrase score, and the current question, expected_answer and key phrases (`changed` says if they were edited since
-the run; disagreements first). Fill in, on the rows where agree = no:
+the run; disagreements first). Fill in, on the rows where agree = no (needed only where one of you said y and the
+other did not; a p-vs-n row counts as not right either way):
     who_is_right   me | judge | both (either is fine) | neither | unsure | stale (question changed; leave it out)
     right_verdict  y / p / n, only when neither of you was right, or to override
     note           anything (never printed)
@@ -291,7 +292,19 @@ def truth(r):
         return r["your_verdict"]
     if r["right_verdict"].strip().lower() in VERDICTS:
         return r["right_verdict"].strip().lower()
-    return {"me": r["your_verdict"], "judge": r["judge_verdict"]}.get(who_of(r["who_is_right"]))
+    who = who_of(r["who_is_right"])
+    if who in ("me", "judge"):
+        return {"me": r["your_verdict"], "judge": r["judge_verdict"]}[who]
+    # KB:DECISION (§7) the report scores right (y) vs not only, so a p-vs-n disagreement needs no who_is_right: both sides
+    # say not right. Left out: stale, and neither without right_verdict (then the truth may be y).
+    if who not in ("stale", "neither") and same_side(r):
+        return r["your_verdict"]
+    return None
+
+
+def same_side(r):
+    """You and the judge differ only below y (p vs n): the same answer on right / not right."""
+    return (r["your_verdict"] == "y") == (r["judge_verdict"] == "y")
 
 
 def judge_check_report(sheet):
@@ -301,8 +314,13 @@ def judge_check_report(sheet):
     who = dis["who_is_right"].map(who_of)
     blank = dis["who_is_right"].str.strip() == ""
     unread = ~blank & (who == "")
-    print(f"{len(s)} replies, {len(dis)} disagreements; who_is_right read on {who.isin(WHO).sum()}"
-          + (f"\n  still blank: {', '.join(dis.loc[blank, 'id'])}" if blank.any() else "")
+    below_y = dis.apply(same_side, axis=1) if len(dis) else pd.Series(dtype=bool)
+    print(f"{len(s)} replies, {len(dis)} disagreements ({int((~below_y).sum())} on right / not right, "
+          f"{int(below_y.sum())} p vs n only); who_is_right read on {who.isin(WHO).sum()}"
+          + (f"\n  still blank, right / not right (needed): {', '.join(dis.loc[blank & ~below_y, 'id'])}"
+             if (blank & ~below_y).any() else "")
+          + (f"\n  blank, p vs n only (scored as not right; optional): {', '.join(dis.loc[blank & below_y, 'id'])}"
+             if (blank & below_y).any() else "")
           + (f"\n  not understood (start the cell with {' / '.join(WHO)}): {', '.join(dis.loc[unread, 'id'])}"
              if unread.any() else ""))
     if who.isin(WHO).any():
@@ -313,7 +331,8 @@ def judge_check_report(sheet):
     d = s[s["truth"].isin(VERDICTS)]
     left_out = s.loc[~s["truth"].isin(VERDICTS), "id"].tolist()
     print(f"\nRIGHT (y) vs NOT, scored against your final verdicts on {len(d)} replies"
-          + (f"; left out (both/unsure/stale/blank): {', '.join(left_out)}" if left_out else ""))
+          + (f"; left out (y-line blank, both, unsure, neither without right_verdict, stale): {', '.join(left_out)}"
+             if left_out else ""))
     right = d["truth"] == "y"
     judge_y = d["judge_verdict"] == "y"
     has_phrase = d["phrase_score"] != "no phrases"
