@@ -8,7 +8,9 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "bertopic>=0.17.4",
     "inspect-ai>=0.3.292",
+    "matplotlib>=3.11.2",
     "ollama>=0.6.3",
     "pandas>=3.0.6",
     "pillow>=13.0.0",
