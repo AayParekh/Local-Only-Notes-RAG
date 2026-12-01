@@ -309,6 +309,25 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
      - The phrase score rose 43.3% → 57.8% (15 questions gained, 2 lost), but the judge passes only 7 of the 15. Replies with every key phrase that the judge calls not right went from 3 to 14. Longer lists collect phrases whatever else they add, so either v2 pads lists with items not in the notes or the judge is strict on long lists (it was on lists in the blind check).
      - Citation checks passed fell 73.3% → 55.6%: more quotes per reply, or invented items.
      - **Open:** hand check of 20 v2 replies (the 11 where judge y changed, the 14 phrase-y / judge-not-y; they overlap) decides between a tighter rule 2 (v3) and a judge problem. If neither clearly holds, the tie keeps v1.
+- **Which questions fail, across the 13 judged runs** (12 stage-4 runs and v2, question file `bfb1c426b2a5`, from `eval/per_question`):
+  - Mostly the same ones. 19 are never judged y and 18 always. 37 are y in 3 runs or fewer, 31 in 10 or more, and only 22 in between. About 60% of the variance in y is between questions, not between runs.
+  - Your own questions are harder: 26 of the 50 human-written are y in 3 runs or fewer, against 11 of the 40 LLM-written. Multi-note never works: none of the 9 is y in 10 or more runs. 10 of the 20 list questions are y in 3 or fewer.
+  - **Where the answer is lost** (answerable questions, y in ≤3 runs / in more):
+
+    | first stage that loses it | ≤3 of 13 | more |
+    |---|---|---|
+    | retrieval: no gold note in the top 5 | 3 | 0 |
+    | chunk: the note is found, not all key phrases are in the 10 chunks sent | 10 | 5 |
+    | generation: every key phrase was sent | 23 | 38 |
+
+    Doubling to 20 chunks gives 3 of the 10 consistent chunk misses all their phrases. q01 and q49 have phrases that are not in their gold notes at all: question fixes, to batch (§7 rules). The generation 23 include the judge's strictness on lists, which the v2 hand check sizes.
+  - Sorting by the stage that loses the answer says what to change; the question categories say what kind of question it is. Both are needed: the stage from the per-question files, the type for routing (below).
+- **Proposed stage 5b, routing by question type** (after the v2 hand check):
+  - **Idea:** a local model labels each question from its text alone (fact, pick, list, multi-note, opinion), and each type gets its own path. List: the whole top note and a list prompt. Pick: passages with their dates, in date order, and a pick prompt. Multi-note: sub-questions, retrieved separately and merged. Fact and opinion: today's path.
+  - **Why:** the consistent failures cluster by type, and v2 showed one prompt for every type trading fact and pick losses for opinion gains. A list path that sends the whole note also covers the list chunk misses (q18 q23 q30 q94 q111 among the consistent ones). Fact and opinion chunk misses (q04 q15 q45) are not covered by routing; sending neighbouring chunks is a separate fix.
+  - **Gate: `route_check.py`**, run before building any path. It labels the dev questions with the answer model (`gemma4:e4b`; `--model` for another; `--repeat 2` counts flips) and scores the labels against your categories: accuracy, per category, a confusion table, misrouted ids. Ids and labels only go to `eval/routing/`. §5.7 defines list and multi-note by where the answer sits in the notes, and the router sees only the question, so those two are where it should miss. Read the columns too: a question misrouted to fact or opinion gets today's path (no loss), but a fact question routed to list gets a whole note, which can hurt.
+  - **Then** each path is its own experiment, judged on its own category against v1. Categories have 9–20 questions, so per-category ties are wide; hand-check the differing replies, as in stage 4. Paths that change retrieval (whole note, sub-questions) leave stages 1–3's locks standing only for the fact and opinion path.
+  - Router prompt and paths are built on dev; `route_check --split holdout --confirm-holdout` and the stage-7 holdout run check them once.
     2. **Passage order:** best passage last, nearest the question; or grouped by note in date order (helps pick questions that need the newest entry).
     3. **URL and image-link cleanup** in the text sent to the model only, so the index and stages 1–3 stay valid.
   - **Reading:** a variant is kept only if it beats the current best outside the tie (~5 points); on a tie keep the simpler prompt. Look at per-category judge_acc too: a variant aimed at lists may move list questions alone. For a variant that wins or ties for the lead, hand-check the questions where its verdicts differ from the current best's, as in stage 4 (the judge is still the answer model's family).
