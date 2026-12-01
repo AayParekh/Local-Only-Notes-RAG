@@ -50,7 +50,7 @@ from journal_rag.generate import (
     answer_question,
     ANSWER_TOKEN_CAP,
     CUT_OFF,
-    system_prompt,
+    variant_sha,
 )
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
 from journal_rag.scoring import answer_ok
@@ -170,20 +170,24 @@ def as_float(flags):
 def run_signature(cfg, args, q_hash):
     """Everything that makes two answer runs comparable; --resume refuses to continue a run where any of it differs."""
     return {**{k: cfg[k] for k in LOGGED_KEYS}, "answer_token_cap": ANSWER_TOKEN_CAP,
-            "prompt_sha": hashlib.sha256(system_prompt(cfg).encode()).hexdigest()[:12],
+            "prompt_sha": variant_sha(cfg),
             "kinds": args.kinds or "all", "split": args.split, "questions_sha": q_hash}
 
 
 def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
     """Answer every question, appending each row to `partial` the moment it is done, so a stall or Ctrl-C loses one reply."""
-    done = pd.read_csv(partial, dtype=str, keep_default_na=False)["id"].tolist() if partial.exists() else []
+    old = pd.read_csv(partial, dtype=str, keep_default_na=False) if partial.exists() else None
+    # KB:GOTCHA rows are appended without a header, so a partial file written before the route column cannot take new rows
+    if old is not None and "route" not in old.columns:
+        sys.exit(f"{partial.name} predates the route column; it cannot be resumed. Start the run again.")
+    done = old["id"].tolist() if old is not None else []
     if done:
         print(f"  resuming: {len(done)} of {len(q)} already answered")
     for r in q.itertuples():
         if r.id in done:
             continue
         try:
-            reply, _, _, problems = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
+            reply, _, _, problems, label = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
         except (Exception, KeyboardInterrupt) as e:   # a timeout, Ollama down, out of memory, or you pressing Ctrl-C
             sys.exit(f"\nstopped at {r.id} ({len(done)} of {len(q)} saved): {type(e).__name__} {e}\n"
                      f"fix the cause (see README: free memory, is Ollama running?), then continue with:  --answers --resume {run_id}")
@@ -191,16 +195,16 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
         cut = any(p.startswith(CUT_OFF) for p in problems)
         verdict = "judge" if ok is None else ("correct" if ok else "WRONG")
         print(f"  {r.id:<8}{verdict:<9}citations {'ok' if not problems else 'FLAGGED'}"
-              + ("  (reply cut off at the token cap)" if cut else ""))
+              + (f"  routed {label}" if label else "") + ("  (reply cut off at the token cap)" if cut else ""))
         row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
-                                 citations_ok=not problems, truncated=cut, answer=reply)])
+                                 citations_ok=not problems, truncated=cut, route=label, answer=reply)])
         row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
         done.append(r.id)
     ans = pd.read_csv(partial, dtype=str, keep_default_na=False)
     for c in ("citations_ok", "truncated"):
         ans[c] = ans[c].eq("True")
     ans["correct"] = ans["correct"].map(lambda s: {"True": True, "False": False}.get(s))   # "" (judge-only) -> None
-    return ans.set_index("id").loc[q["id"]].reset_index()[["id", "category", "split", "correct", "citations_ok", "truncated", "answer"]]
+    return ans.set_index("id").loc[q["id"]].reset_index()[["id", "category", "split", "correct", "citations_ok", "truncated", "route", "answer"]]
 
 
 def by_category(df, col, mask=None):
@@ -360,7 +364,8 @@ def main():
     per_q = ret[["id", "category", f"recall{K_HEADLINE}", "mrr"]].assign(counted=normal)
     per_q = per_q.merge(ctx[["id", "ctx_all", "ctx_cov", "ctx_budget", "budget_chunks", "gold_all"]], on="id", how="left")
     if args.answers:
-        per_q = per_q.merge(ans[["id", "correct"]], on="id", how="outer")   # answers also cover unanswerable questions
+        # answers also cover unanswerable questions; route is the router's label (ids and labels only), blank if not routed
+        per_q = per_q.merge(ans[["id", "correct", "route"]], on="id", how="outer")
     if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name
         per_q["source"] = per_q["id"].map(q.set_index("id")["source"])
     PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)

@@ -17,7 +17,6 @@ labels only, never question text.
 """
 import argparse
 import hashlib
-import json
 import sys
 import time
 
@@ -27,43 +26,10 @@ import pandas as pd
 from journal_rag.config import load_config, RESULTS_PATH
 from journal_rag.judge import slug, unload_others
 from journal_rag.prep_questions import UNANSWERABLE
-from journal_rag.suggest_questions import ask, ensure_local
+from journal_rag.router import LABELS, PROMPT_SHA, route, TEMPERATURE
+from journal_rag.suggest_questions import ensure_local
 
-# KB:SPEC (§5.7) the router's labels are the answerable categories; unanswerable is decided by the notes, not the question.
-LABELS = ("fact", "pick", "list", "multi-note", "opinion")
-TEMPERATURE = 0.0
-ATTEMPTS = 2   # a reply that is not valid JSON with a known label is asked once more, then logged as ""
 ROUTING_DIR = RESULTS_PATH.parent / "routing"
-
-# KB:DECISION the definitions say what the question asks for, not where the answer sits in the notes (§5.7 defines list
-# and multi-note by the notes), because the router sees the question only. Where the two differ is what this measures.
-SYSTEM = """You sort questions that a person asks about their own private notes (a journal, logs, lists, ideas).
-You see only the question. Pick the one type that best describes what the question asks for:
-
-fact - one specific value or detail: a number, name, date, place, amount or setting.
-pick - one item chosen among several occurrences: the latest, first, most recent, heaviest, best, longest, current one.
-list - several items that belong together: all the things in a routine, plan, set, collection or list.
-multi-note - an answer that combines things written at different times or places: a comparison, a change over time,
-    a count of how often something happened, or facts that must be put together.
-opinion - what the person thought, felt, believed, preferred or concluded about something.
-
-Reply with JSON only."""
-
-SCHEMA = {"type": "object", "properties": {"label": {"type": "string", "enum": list(LABELS)}}, "required": ["label"]}
-PROMPT_SHA = hashlib.sha256((SYSTEM + json.dumps(SCHEMA)).encode()).hexdigest()[:12]
-
-
-def route(client, model, question, state):
-    """The model's label for one question, or "" after ATTEMPTS replies that do not parse."""
-    for _ in range(ATTEMPTS):
-        raw = ask(client, model, SYSTEM, f"QUESTION: {question}", state, schema=SCHEMA, temperature=TEMPERATURE)
-        try:
-            label = str(json.loads(raw).get("label", "")).strip().lower()
-        except json.JSONDecodeError:
-            continue
-        if label in LABELS:
-            return label
-    return ""
 
 
 def report(df, preds):

@@ -1,8 +1,11 @@
 import argparse
+import hashlib
+import json
 import re
 
 import ollama
 
+from journal_rag import router
 from journal_rag.config import load_config
 from journal_rag.embed import load_index
 from journal_rag.search import search
@@ -11,7 +14,7 @@ from journal_rag.search import search
 # Say 'NOT FOUND' rather than guess
 # KB:SPEC (§5.6) prototype. Known failure modes: more passages can hurt (3 right, 5 hedged, 8 NOT FOUND on one fact question),
 # wrong citation numbers, "NOT FOUND" appended to a long answer, partial answers to broad "what did I do" questions.
-# KB:TODO (§7 stage 5) generation fixes: prompt, passage order, URL cleanup, each as a new prompt_version.
+# KB:TODO (§7 stage 5) generation fixes: passage dates for pick, URL cleanup, each as a new prompt_version.
 SYSTEM_V1 = (
     "You answer questions about the user's personal notes. "
     "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
@@ -42,16 +45,52 @@ SYSTEM_V2 = (
     "6. If passages conflict, say so and cite both. Never guess."
 )
 
-# KB:DECISION (§7 stage 5) config `prompt_version` names the whole generation variant (system prompt, and later passage
-# order and URL cleanup), so compare tells stage-5 runs apart. Never edit a version once a run used it; add a new one.
-PROMPTS = {"v1": SYSTEM_V1, "v2": SYSTEM_V2}
+# KB:DECISION (§7 stage 5b) the list path's prompt: v2 padded lists with items from unrelated passages, so the items
+# come from the note that holds the list (passage [1], the whole top note) unless another passage clearly continues it.
+SYSTEM_LIST = (
+    "You answer questions about the user's personal notes. "
+    "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
+    "Passage [1] is the note that best matches the question, in full or the part around the best match; "
+    "the other passages are shorter excerpts from other places.\n"
+    "Rules:\n"
+    "1. The question asks for a list. Give every item the passages state as part of that list, one per line. "
+    "There is no word limit.\n"
+    "2. Take the items from the note that holds the list, usually passage [1]. Add an item from another passage only if "
+    "that passage clearly belongs to the same list. Never add an item that is not in the passages.\n"
+    "3. After each item, cite the passage number in square brackets, like [1].\n"
+    "4. With each citation, include a short exact quote from that passage "
+    'in double quotes, under 12 words, like [1] "exact words from the passage".\n'
+    "5. If the passages do not contain the answer, reply with exactly: NOT FOUND\n"
+    "6. If passages conflict, say so and cite both. Never guess."
+)
+
+# KB:DECISION (§7 stage 5) config `prompt_version` names the whole generation variant (system prompt, routing, context),
+# so compare tells stage-5 runs apart. Never edit a version once a run used it; add a new one.
+# KB:DECISION (§7 stage 5b) v3 = v1 for every question the router does not call a list; a list gets the whole top note
+# as passage [1] (up to list_note_tokens, embedder tokens) on top of the usual k_final chunks, and SYSTEM_LIST.
+VARIANTS = {
+    "v1": {"system": SYSTEM_V1},
+    "v2": {"system": SYSTEM_V2},
+    "v3": {"system": SYSTEM_V1, "route": True, "list_system": SYSTEM_LIST, "list_note_tokens": 2000},
+}
 
 
-def system_prompt(cfg):
+def variant(cfg):
     version = cfg["prompt_version"]
-    if version not in PROMPTS:
-        raise SystemExit(f"prompt_version {version!r} is not defined in generate.PROMPTS ({', '.join(PROMPTS)})")
-    return PROMPTS[version]
+    if version not in VARIANTS:
+        raise SystemExit(f"prompt_version {version!r} is not defined in generate.VARIANTS ({', '.join(VARIANTS)})")
+    return VARIANTS[version]
+
+
+def variant_sha(cfg):
+    """Fingerprint of the generation variant, for evaluate's resume check. A plain prompt hashes as its text alone
+    (v1's fingerprint is unchanged since before VARIANTS); a routed one includes its settings and the router prompt."""
+    v = variant(cfg)
+    if set(v) == {"system"}:
+        text = v["system"]
+    else:
+        text = json.dumps(v, sort_keys=True) + router.PROMPT_SHA
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 # KB:DECISION (§5.6) length is limited by the prompt (rule 1: answer under 25 words, citations not counted), because the model
 # can plan for it. The token cap below is only a guard against a runaway reply, set high so it never cuts a normal answer's
@@ -114,7 +153,62 @@ def check_citations(answer, passages):
             problems.append(f"quote after [{n}] is not in passage {n}")
     return problems
 
-# Answer the question using the passages, and check that the citations are valid. Returns the answer text, the hits (index and score), the passages, and a list of problems with the citations.
+def join_chunks(texts):
+    """Chunks of one note, in order, as one text. Consecutive chunks share whole trailing units (§5.2 overlap), so the
+    longest run of paragraphs that ends one chunk and starts the next is kept once."""
+    out = texts[0].split("\n\n")
+    for t in texts[1:]:
+        parts = t.split("\n\n")
+        k = next((k for k in range(min(len(out), len(parts)), 0, -1) if out[-k:] == parts[:k]), 0)
+        out += parts[k:]
+    return "\n\n".join(out)
+
+
+def note_window(chunks, hit, max_tokens):
+    """(text, chunk rows) of the hit's whole note, or, for a long note, the run of its chunks around the hit that fits
+    in max_tokens (embedder tokens, chunk n_tokens). Grows one chunk at a time, after the hit first, then before it."""
+    nid = chunks.at[hit, "note_id"]
+    rows = sorted(chunks.index[chunks["note_id"] == nid], key=lambda i: int(chunks.at[i, "chunk_id"].rsplit("#", 1)[1]))
+    at = rows.index(hit)
+    lo, hi, used = at, at + 1, int(chunks.at[hit, "n_tokens"])
+    while True:
+        grew = False
+        for side in ("after", "before"):
+            i = hi if side == "after" else lo - 1
+            if 0 <= i < len(rows) and used + int(chunks.at[rows[i], "n_tokens"]) <= max_tokens:
+                used += int(chunks.at[rows[i], "n_tokens"])
+                hi, lo = (hi + 1, lo) if side == "after" else (hi, lo - 1)
+                grew = True
+        if not grew:
+            break
+    window = rows[lo:hi]
+    return join_chunks([chunks.at[i, "text"] for i in window]), window
+
+
+_router_state = {"think_arg": True}
+
+
+def build_context(question, cfg, chunks, hits):
+    """(system prompt, passages, route). Without routing, or when the router does not say list: the variant's prompt
+    and the ranked chunks. For a list: the top hit's note (or the window around it) as passage [1], then the ranked
+    chunks not already inside it, and the list prompt. The top k_final chunks are always all sent, in or after [1]."""
+    v = variant(cfg)
+    passages = [chunks.at[i, "text"] for i, _ in hits]
+    if not v.get("route") or not hits:
+        return v["system"], passages, ""
+    label = router.route(client(), cfg["llm_model"], question, _router_state)
+    if label != "list":
+        return v["system"], passages, label
+    # KB:LIMIT the list path trusts the top chunk's note to hold the list (MRR ~0.83 at the note level); if the list sits
+    # in the second note, it is still sent as ordinary chunks, as in v1.
+    note_text, window = note_window(chunks, hits[0][0], v["list_note_tokens"])
+    inside = set(window)
+    rest = [chunks.at[i, "text"] for i, _ in hits if i not in inside]
+    return v["list_system"], [note_text, *rest], label
+
+
+# Answer the question using the passages, and check that the citations are valid. Returns the answer text, the hits
+# (index and score), the passages sent, a list of problems with the citations, and the router's label ("" if not routed).
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
                     k=None, chunk_ids=None):
     # KB:GOTCHA chunk_ids bypasses retrieval (debugging aid, `--chunk-ids`); it ignores kinds and k.
@@ -126,12 +220,12 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     else:
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
-    passages = [chunks.at[i, "text"] for i, _ in hits]
+    system, passages, label = build_context(question, cfg, chunks, hits)
     cap = THINK_TOKEN_CAP if think else ANSWER_TOKEN_CAP
     r = client().chat(
         model=cfg["llm_model"],
         messages=[
-            {"role": "system", "content": system_prompt(cfg)},
+            {"role": "system", "content": system},
             {"role": "user", "content": build_prompt(question, passages)},
         ],
         # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
@@ -142,7 +236,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     problems = check_citations(text, passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")
-    return text, hits, passages, problems
+    return text, hits, passages, problems, label
 
 
 def main():
@@ -157,7 +251,7 @@ def main():
 
     cfg = load_config()
     model, chunks, vecs = load_index(cfg)
-    text, hits, passages, problems = answer_question(
+    text, hits, passages, problems, label = answer_question(
         args.question, cfg, model, chunks, vecs, args.kinds, args.think, args.k, args.chunk_ids)
 
     print("\nANSWER\n" + text)
@@ -165,8 +259,15 @@ def main():
     for p in problems:
         print("  -", p)
     # KB:PRIVACY (§2) the answer and titles always print; use --chars 0 to hide passage text before pasting output anywhere.
-    print(f"\nPASSAGES SENT: {len(passages)}")
-    for n, ((i, score), text_) in enumerate(zip(hits, passages), 1):
+    print(f"\nPROMPT VERSION: {cfg['prompt_version']}" + (f", routed as {label}" if label else ""))
+    print(f"PASSAGES SENT: {len(passages)}")
+    shown = hits
+    if label == "list":   # passage [1] is the top hit's note (or the window around it); the rest are the other ranked chunks
+        row = chunks.loc[hits[0][0]]
+        print(f"[1] note of the top hit, {len(passages[0].split())} words | {row['kind']} | {row['title']}")
+        print("    " + " ".join(passages[0].split())[:args.chars])
+        shown = [(i, s) for i, s in hits if chunks.at[i, "text"] in passages[1:]]
+    for n, ((i, score), text_) in enumerate(zip(shown, passages[len(passages) - len(shown):]), len(passages) - len(shown) + 1):
         row = chunks.loc[i]
         print(f"[{n}] {score:.3f} | {row['kind']} | chunk #{row['chunk_id'].split('#')[-1]} | {row['title']}")
         print("    " + " ".join(text_.split())[:args.chars])
