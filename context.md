@@ -333,6 +333,22 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
   - **Gate: `route_check.py`**, run before building any path. It labels the dev questions with the answer model (`gemma4:e4b`; `--model` for another; `--repeat 2` counts flips) and scores the labels against your categories: accuracy, per category, a confusion table, misrouted ids. Ids and labels only go to `eval/routing/`. §5.7 defines list and multi-note by where the answer sits in the notes, and the router sees only the question, so those two are where it should miss. Read the columns too: a question misrouted to fact or opinion gets today's path (no loss), but a fact question routed to list gets a whole note, which can hurt.
   - **Then** each path is its own experiment, judged on its own category against v1. Categories have 9–20 questions, so per-category ties are wide; hand-check the differing replies, as in stage 4. Paths that change retrieval (whole note, sub-questions) leave stages 1–3's locks standing only for the fact and opinion path.
   - Router prompt and paths are built on dev; `route_check --split holdout --confirm-holdout` and the stage-7 holdout run check them once.
+  - **`route_check` result** (gemma4:e4b, router prompt `baf99f1fabc8`, 2 passes, `eval/routing/20261201T171406_gemma4_e4b.csv`): 62% of 79 answerable routed to their own category; 0 flips; 0.5 s per question.
+
+    | category | n | right | misses went to |
+    |---|---|---|---|
+    | list | 20 | 90% | multi-note 2 (q23 q114) |
+    | opinion | 15 | 93% | multi-note 1 |
+    | fact | 20 | 80% | list 2 (q14 q85), multi-note 2 |
+    | pick | 15 | 7% | fact 8, opinion 5, multi-note 1 |
+    | multi-note | 9 | 0% | list 6, fact 2, opinion 1 |
+
+    Unanswerable went to fact 9, list 2. Pick and multi-note are defined by the notes (several entries to choose from; several notes to combine), so the question alone cannot show them: a pick question reads as a fact question. Tuning the router prompt on these labels would fit dev, not fix that.
+  - **Revised 5b:**
+    - **List path** (router says list): the whole top note, or the part of it around the best chunk if it is long, as passage [1], then the usual ranked chunks not already in it, and a list prompt. Expanding instead of replacing keeps misroutes cheap: the 6 multi-note and 2 fact questions routed to list get more context and lose none. It catches 4 of the 5 consistent list chunk misses (q18 q30 q94 q111; not q23). Built as `prompt_version` v3, judged on list questions against v1, with a hand check of the differing replies.
+    - **Fact, opinion, and everything not routed to list:** today's path (v1).
+    - **Pick:** needs dates on passages for every question (the latest value wins), not routing. Notes have no dates in their titles and ingest keeps none (dates are out of scope, §1); dates inside the markdown text would have to be found first.
+    - **Multi-note:** parked. No signal in the question; a later option is the shape of the retrieved hits (top chunks spread over several notes).
     2. **Passage order:** best passage last, nearest the question; or grouped by note in date order (helps pick questions that need the newest entry).
     3. **URL and image-link cleanup** in the text sent to the model only, so the index and stages 1–3 stay valid.
   - **Reading:** a variant is kept only if it beats the current best outside the tie (~5 points); on a tie keep the simpler prompt. Look at per-category judge_acc too: a variant aimed at lists may move list questions alone. For a variant that wins or ties for the lead, hand-check the questions where its verdicts differ from the current best's, as in stage 4 (the judge is still the answer model's family).
