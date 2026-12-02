@@ -21,11 +21,11 @@ import yaml
 # retrieval scores do not depend on it. prompt_version likewise for stage 5 (generate.PROMPTS).
 LOGGED_KEYS = ["embed_model", "chunk_tokens", "overlap_tokens", "header_on", "search_method",
                "bm25_stem", "k_candidates", "rrf_k", "k_final", "rerank_on", "llm_model", "prompt_version",
-               "rare_boost", "rare_max_df"]
+               "rare_boost", "rare_max_df", "think"]
 # Value of a logged key for rows written before the key existed, so they still group with today's same configuration.
 # KB:GOTCHA these describe old rows, not the current config: every row before llm_model was logged is a qwen3.5:4b run.
 OLD_ROW_DEFAULTS = {"rerank_on": "False", "llm_model": "qwen3.5:4b", "prompt_version": "v1",
-                    "rare_boost": "0", "rare_max_df": "0.01"}
+                    "rare_boost": "0", "rare_max_df": "0.01", "think": "False"}
 RERANK_MODEL = "BAAI/bge-reranker-base"   # KB:SPEC (§5.5)
 RESULTS_PATH = Path("eval/results.csv")   # relative to the repo root, like config.yaml
 # KB:SPEC (§5.7) one file per run (ids and scores only, no text); compare.py pairs them by question to test differences.

@@ -12,6 +12,8 @@ def split_phrases(cell):
 # KB:DECISION (§5.7) judge-only questions test answers the notes never state word for word (inferred, summarised,
 # paraphrased); the phrase score and context recall skip them, recall@5 still counts them.
 def answer_ok(reply, category, keys):
+    # KB:LIMIT "NOT FOUND" anywhere counts as a decline: a hedged reply ("NOT FOUND (but ...) the answer is X", lfm3:1.7b
+    # with think off) fails an answerable question with the answer in it and passes an unanswerable one.
     not_found = "NOT FOUND" in reply.upper()
     if category == UNANSWERABLE:
         return not_found

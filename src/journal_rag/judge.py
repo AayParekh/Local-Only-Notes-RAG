@@ -9,8 +9,8 @@ For each reply the judge sees the question, your expected_answer (the free-form 
 question has any, and the reply. Never the notes: it grades against your reference, the way you review. It returns the
 same verdicts as the hand review (y right, p partly right, n wrong; for unanswerable questions y = correctly declined),
 a failure type and a short reason. Judge-only questions (no key phrases) are scored here and nowhere else.
-One case is decided in code without asking the model: a plain decline (NOT FOUND, no passage cited) to an answerable
-question is n / not_found, because the model sometimes passed those.
+Two cases are decided in code without asking the model, because the model sometimes passed them: an empty reply is
+n / other, and a plain decline (NOT FOUND, no passage cited) to an answerable question is n / not_found.
 
 Replies come from <data>/answers/<run_id>.csv, or, for runs older than per-run answer files, from your review sheet
 <data>/eval/reviews/<run_id>_reviewed.csv. Verdicts are saved after every reply to
@@ -109,6 +109,11 @@ def grade(client, model, q, reply, state):
     """(verdict, failure, reason); verdict "" after ATTEMPTS replies that do not parse."""
     # KB:DECISION (§7) decided in code, not by the model: on run 20261017T222108 gemma4:12b passed 2 plain NOT FOUND
     # replies to answerable questions (q45 y, q52), against the rubric in its own prompt.
+    # KB:GOTCHA an empty reply (thinking used the whole token cap) is n in every category, unanswerable too: the model
+    # passed 24 of 32 of them on run 20261202T133419. RULES_VERSION is not bumped because no run before the lfm3 thinking
+    # runs (20261202T133419, T142303) has an empty reply, so every other saved verdict stands; those two need --redo.
+    if not reply.strip():
+        return "n", "other", "rule: empty reply"
     if q["category"] != UNANSWERABLE and declined(reply):
         return "n", "not_found", "rule: declined although the reference has an answer"
     for _ in range(ATTEMPTS):

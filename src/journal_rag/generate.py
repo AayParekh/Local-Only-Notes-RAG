@@ -99,8 +99,10 @@ def variant_sha(cfg):
 # flagged (CUT_OFF), never silently scored.
 # KB:LIMIT in v1, rule 1 also caps list and multi-note answers at 25 words; v2 lifts it for them (watch `truncated`).
 # Thinking mode spends the cap on thinking, so it gets more.
+# KB:DECISION thinking cap 4096: the longest prompt (list path, ~3,500) plus 4096 still fits num_ctx 8192.
+# KB:LIMIT too low for lfm3:1.7b: ~a third of its replies on the real questions hit it and came out empty (§7 LFM trial).
 ANSWER_TOKEN_CAP = 1024
-THINK_TOKEN_CAP = 2048
+THINK_TOKEN_CAP = 4096
 # KB:GOTCHA a stalled model (e.g. swapping on a full 16 GB laptop) hangs ollama.chat forever without a timeout. A normal reply
 # takes ~20 s; the timeout covers the whole reply because it is not streamed.
 REQUEST_TIMEOUT_S = 180
@@ -263,6 +265,8 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         think=think,
     )
     text = re.sub(r"<think>.*?</think>", "", r["message"]["content"], flags=re.S).strip() # remove the thinking text if present
+    # KB:GOTCHA lfm3:1.7b with think=False reasons aloud in the reply, untagged, so the line above misses it, and quotes
+    # before [n]; its v3 runs 20261202T114313-123447 scored drafts. Run it with `think: true` (the thinking is dropped).
     problems = check_citations(text, passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")

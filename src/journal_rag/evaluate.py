@@ -202,7 +202,8 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
         if r.id in done:
             continue
         try:
-            reply, _, _, problems, label, stats = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds)
+            reply, _, _, problems, label, stats = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds,
+                                                                         think=bool(cfg.get("think", False)))
         except (Exception, KeyboardInterrupt) as e:   # a timeout, Ollama down, out of memory, or you pressing Ctrl-C
             sys.exit(f"\nstopped at {r.id} ({len(done)} of {len(q)} saved): {type(e).__name__} {e}\n"
                      f"fix the cause (see README: free memory, is Ollama running?), then continue with:  --answers --resume {run_id}")

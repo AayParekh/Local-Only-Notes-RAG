@@ -3,6 +3,7 @@
     uv run python -m journal_rag.answer_sweep --dry-run      # what is done, half done, or still to run
     uv run python -m journal_rag.answer_sweep                # run (or continue) the stage-4 grid
     uv run python -m journal_rag.answer_sweep --models qwen3.5:9b --cells 150:10,250:6
+    uv run python -m journal_rag.answer_sweep --models lfm3:1.7b --cells 150:10 --set think=true
 
 The default grid is stage 4's: answer models qwen3.5:4b, qwen3.5:9b, gemma4:e4b, and cells (chunk_tokens:k_final)
 150:10, 150:20, 250:6, 250:12, i.e. ~1,200 and ~2,400 tokens of context at each chunk size. Every other setting comes
@@ -144,9 +145,13 @@ def main():
     ap.add_argument("--models", default=",".join(MODELS), help=f"answer models (default: {','.join(MODELS)})")
     ap.add_argument("--cells", default=",".join(CELLS), help=f"chunk_tokens:k_final pairs (default: {','.join(CELLS)})")
     ap.add_argument("--dry-run", action="store_true", help="show each run's state without running anything")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="override a config.yaml key for every run (e.g. think=true); repeatable")
     args = ap.parse_args()
 
     cfg = load_config()
+    # KB:DECISION overrides go into cfg before the done / stopped checks, so a run is matched on them too
+    apply_overrides(cfg, args.set)
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     # KB:DECISION (§7) the judge must not be one of the answer models it grades (self-preference)
     if cfg["judge_model"] in models:
@@ -179,6 +184,8 @@ def main():
             t0 = time.perf_counter()
             cmd = py + ["journal_rag.evaluate", "--answers", "--split", SPLIT, "--set", f"llm_model={model}",
                         "--set", f"chunk_tokens={size}", "--set", f"k_final={k}"]
+            for pair in args.set:
+                cmd += ["--set", pair]
             if not run(cmd + (["--resume", run_id] if run_id else []), env):
                 failed.append(f"{label(model, size, k)} (evaluate)")
                 continue

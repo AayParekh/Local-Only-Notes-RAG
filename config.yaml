@@ -7,6 +7,8 @@ embed_model: "BAAI/bge-small-en-v1.5"
 llm_model: "gemma4:e4b"     # KB:DECISION (§7 stage 4) led qwen3.5:9b on the judge and on the hand tie-break
 prompt_version: "v3"        # KB:SPEC (§7 stage 5) generation variant, a key of generate.VARIANTS
                             # KB:DECISION (§7 stage 5b) v3 routes list questions to the whole top note; v1 for the rest
+think: false                # thinking mode for answers (not the router); only the reply is kept, the thinking is dropped
+                            # KB:GOTCHA lfm3 needs it on (Liquid: off "not recommended", it reasons inside the reply)
 judge_model: "gemma4:12b"   # KB:DECISION (§7) judge.py grades answers with it; must not be a candidate answer model
 
 # chunking
