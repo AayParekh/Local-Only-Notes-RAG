@@ -60,7 +60,7 @@ from journal_rag.generate import (
 )
 from journal_rag.prep_questions import KEY_SEP, UNANSWERABLE
 from journal_rag.scoring import answer_ok
-from journal_rag.search import search
+from journal_rag.search import rare_terms, search
 from journal_rag.textnorm import phrase_in
 
 K_HEADLINE = 5          # the recall cutoff the spec's thresholds use
@@ -401,6 +401,9 @@ def main():
                             .rename(columns={"wall_s": "answer_s"}), on="id", how="outer")
     if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name
         per_q["source"] = per_q["id"].map(q.set_index("id")["source"])
+    # KB:PRIVACY a count only, never the words: how many rare question words the boost would use (§7 stage 5c)
+    qtext = q.set_index("id")["question"]
+    per_q["n_rare"] = per_q["id"].map(lambda i: len(rare_terms(qtext[i], chunks, cfg)) if i in qtext.index else 0)
     PER_QUESTION_DIR.mkdir(parents=True, exist_ok=True)
     per_q.to_csv(PER_QUESTION_DIR / f"{run_id}.csv", index=False)
     append_result(row)

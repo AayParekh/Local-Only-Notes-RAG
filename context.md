@@ -10,7 +10,7 @@ Status markers: **[done]** built and run, **[code written]** code exists but not
 - Ingest `.md` notes; chunk; embed; dense search; BM25; hybrid fusion (RRF); `kind` filter; cross-encoder reranker (as an experiment); local LLM answer with citations.
 - Eval harness, sweep tool and comparison table; every configuration scored on the same questions.
 - Deterministic tools (`read_note`, `grep`, `extract_numbers`) and an optional agent loop.
-- A local-only web page.
+- An MCP server (and a skill that wraps it) so a user of Obsidian, Notion or Day One can search their own notes from an MCP client (§5.10).
 - Side project, outside the main plan and its eval: tag suggestions (§12).
 
 **Out of scope for now**
@@ -70,7 +70,7 @@ question
   -> dense top N + BM25 top N (both masked by kind) -> RRF -> [rerank] -> top k chunks
   -> LLM (labelled passages) -> answer -> citation check
   -> [tools / agent loop]            (planned)
-  -> [local web page]                (planned)
+  -> [MCP server: search_notes, ask_notes]   (planned)
 ```
 
 **Repo layout (current)**
@@ -85,7 +85,7 @@ journal-rag/
     sample_notes.py prep_questions.py evaluate.py        # evaluate.py: code written, save it here
     sweep.py compare.py                                  # code written
     rerank.py                                            # code written
-    (planned) tools.py agent.py server.py
+    (planned) tools.py agent.py mcp_server.py
 ```
 The package and repo are still named `journal_rag` / `journal-rag`. Renaming is optional; do it in one commit if at all, since every import uses the package name.
 
@@ -181,20 +181,14 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - **Phase B, agent loop:** Ollama tool calling lets the model choose tools and search again. Built as a knob (`agent_on`) scored by the same harness; cap steps (e.g. 4); log tool names and arguments only; fall back to the fixed pipeline on a bad tool call or a loop. Add a few dev questions that need tools. Small models can be unreliable at tool calling and runs will vary more, so with ~20 questions only a large difference means anything. Keep it only if it helps `list` or `pick` without hurting the rest.
 - **Router** (choose search method or index by question type with an LLM): optional, and only if per-category results show clearly different winners. Otherwise skip it.
 
-**5.10 Local web page** (`server.py`) **[planned, optional, last]**
-- A small Python server bound to `127.0.0.1` only (never `0.0.0.0`) and one HTML page with a text box, the answer, the citation-check status, and the passages with title and `kind`. Calls the same `answer_question` as the CLI.
-- No external scripts, fonts, CDNs or analytics. Verify it works with wifi off. Do not build or host it with a hosted tool.
-- Load models once at startup. Do not store questions by default.
-
-## 6. Success criteria
-
-| Milestone | Pass condition |
-|---|---|
-| Go/no-go | Baseline recall@5 about 70% or higher on `dev`. Below about 50%, fix chunking or the embedding model before adding anything. (My rules of thumb, not standards.) |
-| Experiments | Each run reports recall@5 and MRR overall and per category on the same questions. A configuration whose paired-bootstrap interval against the best includes 0 (`tie_w_best`) is a tie; keep the simpler option. |
-| Answers | Citations pass the code check; unanswerable questions get NOT FOUND, not an invented answer; auto-scores are cross-checked by reading answers. |
-| Agentic | Better than the fixed pipeline on `list`/`pick` without hurting other categories; otherwise drop it. |
-| Final | Holdout run once on the final one or two configurations; results table and failure analysis written up. |
+**5.10 MCP server and skill** (`mcp_server.py`) **[planned, last; replaces the local web page]**
+- **Use case:** someone who keeps notes in Obsidian, Notion or Day One installs this and calls it from an MCP client to search their own notes. Packaged as an MCP server plus a skill (a short instruction file saying when to call the tools and how to read the results).
+- **Tools (draft):** `search_notes(query, k)` returns ranked passages with note id, title, `kind` and score. `ask_notes(question)` returns the answer with its citations and citation-check status, from the same `answer_question` as the CLI, including the v3 router. The deterministic tools of §5.9 (`read_note`, `grep`) can be exposed too. No tool writes to the notes.
+- **Transport:** stdio, a local process the client starts. No network listener, no external scripts, fonts or analytics. Load the models once at startup. Do not store questions by default. Logs keep ids, counts and scores only (§2).
+- **Privacy, decided (2026-12-02): local-only client.** The server is meant for an MCP client whose model also runs on the user's machine, so no note text leaves it. A hosted client (Claude, ChatGPT) would receive every passage or answer a tool returns, which breaks §1's constraint, so the skill and README say it is not supported and the server does not try to detect it. The tools may return passages freely (the local client reads them), but logs still keep ids, counts and scores only (§2). Consequence for the eval: the client's own model now writes some answers, so `ask_notes` (e4b with the v3 router) stays the measured path and `search_notes` is judged on context recall only. Open: which local client to test against (one that speaks MCP over stdio and runs an Ollama model).
+- **Sources:** the pipeline reads a folder of `.md` files. Obsidian vaults already are one. Notion's markdown export and Day One's export (JSON or markdown) need a small converter into that folder, and each has its own title and date conventions and attachment folders (§1, §10 item 4). Config: a `notes_dir` path and nothing else per user; the models and index stay local.
+- **Evaluation:** the retrieval and answer locks of §7 were made on one person's journal. Before anyone else's notes are searched, run the same harness on a second, synthetic set, and treat the locks as defaults, not guarantees. Report latency (cold start, then per call) and memory beside quality (§9).
+- **Open:** how the index updates when notes change (rebuild on demand, or by modified time), and whether the server runs one vault or several.
 
 ## 7. Experiment protocol
 
@@ -317,6 +311,10 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
        - v2 against v1 on the 12 questions where they differ (owner's verdicts where both exist, else v1's judge verdict): v2 better on 5 (q24 q46; q29 q52 q85 against v1's judge), v1 better on 3 (q125 q20; q78 against v1's judge), same on 2 (q106 both y by hand, the judge's v1 n was a false fail; q62), unsettled 2 (q105 v1, q128 v2). v2 ahead by 1 to 3 of 90: a tie.
 
      **Decision: keep v1.** A tie keeps the simpler prompt, and v2 also loses 18 points of citation checks and pads lists. A tighter v3 would be one more prompt for every type, the trade v2 showed; per-type prompts belong to routing (stage 5b). Next: `route_check` before the passage-order variant, since a pick path would carry passage order.
+    2. **Passage order:** best passage last, nearest the question; or grouped by note in date order (helps pick questions that need the newest entry).
+    3. **URL and image-link cleanup** in the text sent to the model only, so the index and stages 1–3 stay valid.
+  - **Reading:** a variant is kept only if it beats the current best outside the tie (~5 points); on a tie keep the simpler prompt. Look at per-category judge_acc too: a variant aimed at lists may move list questions alone. For a variant that wins or ties for the lead, hand-check the questions where its verdicts differ from the current best's, as in stage 4 (the judge is still the answer model's family).
+  - Prompt variants are written after reading dev failures, so dev scores flatter them; the holdout (stage 7) is the check.
 - **Which questions fail, across the 13 judged runs** (12 stage-4 runs and v2, question file `bfb1c426b2a5`, from `eval/per_question`):
   - Mostly the same ones. 19 are never judged y and 18 always. 37 are y in 3 runs or fewer, 31 in 10 or more, and only 22 in between. About 60% of the variance in y is between questions, not between runs.
   - Your own questions are harder: 26 of the 50 human-written are y in 3 runs or fewer, against 11 of the 40 LLM-written. Multi-note never works: none of the 9 is y in 10 or more runs. 10 of the 20 list questions are y in 3 or fewer.
@@ -364,10 +362,12 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
     - **Fact, opinion, and everything not routed to list:** today's path (v1).
     - **Pick:** needs dates on passages for every question (the latest value wins), not routing. Notes have no dates in their titles and ingest keeps none (dates are out of scope, §1); dates inside the markdown text would have to be found first. Owner (2026-12-01): some pick questions' notes have dates, some do not, and new entries go at the top or the bottom, so neither dates nor position within a note marks the latest reliably. Pick stays a known limit for now.
     - **Multi-note:** parked. No signal in the question; a later option is the shape of the retrieved hits (top chunks spread over several notes).
-    2. **Passage order:** best passage last, nearest the question; or grouped by note in date order (helps pick questions that need the newest entry).
-    3. **URL and image-link cleanup** in the text sent to the model only, so the index and stages 1–3 stay valid.
-  - **Reading:** a variant is kept only if it beats the current best outside the tie (~5 points); on a tie keep the simpler prompt. Look at per-category judge_acc too: a variant aimed at lists may move list questions alone. For a variant that wins or ties for the lead, hand-check the questions where its verdicts differ from the current best's, as in stage 4 (the judge is still the answer model's family).
-  - Prompt variants are written after reading dev failures, so dev scores flatter them; the holdout (stage 7) is the check.
+- **Audit of v3** (`audit_replies --run 20261201T185130`: rebuilt passages, no model; `eval/audit/20261201T185130.csv`):
+  - Citation check failed on 36 of 90 (list path 20 of 28): citation without a quote 20 (17 on the list path), quote not in the cited passage 7, no citations 8 (6 of them judged y), a non-existent passage 1. The list-path drop is mostly "no quote": `generate.CITE` ignores quotes under 8 characters, so a one-word item quoted as itself ("tent") counts as unquoted. A checker artefact more than fabrication.
+  - List path: 53 of 218 items cite only other notes, and 50 match no line of passage [1]. Replies with every item from passage [1] (13) were judged y on 11; replies with items from other notes (11) on 2 (q14, q127: a fact and a multi-note question, which can need other notes; q101 also right by hand). q78 took 15 of its 32 items from other notes, matching the owner's note. So dropping other-note items in code would likely help real lists but hurt the misrouted questions that gained.
+  - Markdown bullets: passage [1] has bullets in 26 of 28, but replies mention 72 of 586; notes hold several lists, so the share says little.
+- **Stage 5c, rare-word boost** (retrieval; `rare_boost`, `rare_max_df`, logged keys): names and places embed poorly, and stage 2's BM25 blend hurt human questions, so only question words that occur in at most `rare_max_df` of the chunks count, and only chunks containing them get `rare_boost` × (share of those words they contain) added to the dense score. A question with no rare word searches exactly as before. `n_rare` per question in `eval/per_question` (a count, never the words) splits results by the questions the boost touches.
+  - Run (retrieval only, seconds each): `sweep rare_boost=0,0.02,0.05,0.1 rare_max_df=0.005,0.01,0.02` (10 runs after pruning). Read `compare --metric context` and `--source human`, and context recall on the `n_rare > 0` questions against the boost-off run. Kept only if it raises context recall without lowering it on questions it touches; then an answer run against v3.
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 
@@ -396,7 +396,7 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 11 | Tools, phase A | planned |
 | 12 | Agent loop, phase B | planned |
 | 13 | Holdout run, write-up, README with a small synthetic notes set | planned |
-| 14 | Local web page | optional |
+| 14 | MCP server and skill (§5.10): local-only client chosen; tools, converters for Notion and Day One exports, synthetic-set check | planned |
 
 No hour estimates: v1's were guesses and the actual path has changed.
 
@@ -427,7 +427,7 @@ No hour estimates: v1's were guesses and the actual path has changed.
 - `eval/results.csv` with every run, plus the `compare.py` table.
 - A short write-up: results table, what helped, what did not, failure analysis by category.
 - A README with a small synthetic notes set so someone else can run it (no real notes).
-- Optional: the local web page.
+- An MCP server and skill (§5.10), with install steps for an Obsidian vault and converters for Notion and Day One exports.
 
 ## 12. Side project: tag suggestions
 

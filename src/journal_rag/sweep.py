@@ -55,7 +55,8 @@ CHUNK_KEYS = ("chunk_tokens", "overlap_tokens", "header_on", "embed_model")   # 
 # KB:DECISION (§5.8) knobs search.py does not read under some settings; a run varying only these is a duplicate.
 # k_candidates is not here: even for dense without rerank it caps the candidate list (MRR, recall@20/50, budget).
 IGNORED = {"bm25_stem": lambda c: c["search_method"] == "dense",
-           "rrf_k": lambda c: c["search_method"] != "hybrid"}
+           "rrf_k": lambda c: c["search_method"] != "hybrid",
+           "rare_max_df": lambda c: not float(c.get("rare_boost", 0) or 0)}
 
 
 # Turns the KEY=v1,v2 arguments into {key: [values]}. Values stay strings (they go back out as --set key=value).

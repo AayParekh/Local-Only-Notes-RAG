@@ -30,6 +30,45 @@ def get_bm25(chunks, stem):
         _bm25_cache[key] = BM25Okapi([tokenize(t, stem) for t in chunks["embed_text"]])
     return _bm25_cache[key]
 
+# KB:DECISION (§7 stage 5c) rare-word boost: dense embeddings place names and places (e.g. a person's name) poorly, and
+# keyword search matches them exactly, but BM25 blended into every search lost ~10 points on human questions (stage 2).
+# So only question words that are rare in the notes (in at most rare_max_df of the chunks) count, and only chunks that
+# contain them get a bonus on the dense score: rare_boost x the share of those words they contain. A question with no
+# rare word is searched exactly as before. rare_boost 0 turns it off.
+# KB:LIMIT exact unstemmed tokens: "vietnamese" does not match "vietnam"; a word absent from the notes cannot help.
+_rare_cache = {}
+
+
+def chunk_tokens_df(chunks):
+    """(set of unstemmed tokens per chunk, {token: number of chunks containing it}), from embed_text (title included)."""
+    key = id(chunks)
+    if key not in _rare_cache:
+        sets = [set(tokenize(t, False)) for t in chunks["embed_text"]]
+        df = {}
+        for toks in sets:
+            for w in toks:
+                df[w] = df.get(w, 0) + 1
+        _rare_cache[key] = (sets, df)
+    return _rare_cache[key]
+
+
+def rare_terms(question, chunks, cfg):
+    """Question words (3+ characters) found in at least one chunk and in at most rare_max_df of all chunks."""
+    _, df = chunk_tokens_df(chunks)
+    cap = float(cfg.get("rare_max_df", 0)) * len(chunks)
+    return sorted({w for w in tokenize(question, False) if len(w) >= 3 and 0 < df.get(w, 0) <= cap})
+
+
+def rare_bonus(question, chunks, cfg):
+    """Per-chunk bonus for the dense scores (zeros when off or when the question has no rare word)."""
+    boost = float(cfg.get("rare_boost", 0) or 0)
+    terms = set(rare_terms(question, chunks, cfg)) if boost else set()
+    if not terms:
+        return np.zeros(len(chunks))
+    sets, _ = chunk_tokens_df(chunks)
+    return boost * np.array([len(terms & toks) / len(terms) for toks in sets])
+
+
 # Return the best n chunks by score, optionally only those with positive scores. Returns a list of chunk indices.
 def top_ids(scores, n, positive_only=False):
     out = []
@@ -63,7 +102,8 @@ def search(question, cfg, model, chunks, vecs, top_k=5, kinds=None,
 
     dense = bm25 = None
     if method in ("dense", "hybrid"):
-        dense = np.where(mask, vecs @ embed_query(model, question, cfg["embed_model"]), -np.inf)
+        dense = np.where(mask, vecs @ embed_query(model, question, cfg["embed_model"]) + rare_bonus(question, chunks, cfg),
+                         -np.inf)
     if method in ("bm25", "hybrid"):
         stem = cfg["bm25_stem"]
         raw = get_bm25(chunks, stem).get_scores(tokenize(question, stem))

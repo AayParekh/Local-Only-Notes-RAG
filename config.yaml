@@ -19,6 +19,8 @@ search_method: "dense"   # dense | bm25 | hybrid. KB:DECISION (§7 stage 2) hybr
 bm25_stem: true           # KB:SPEC (§7) baseline has stemming on
 k_candidates: 50
 rrf_k: 60
+rare_boost: 0             # KB:SPEC (§7 stage 5c) dense-score bonus for chunks holding the question's rare words; 0 = off
+rare_max_df: 0.01         # a question word is rare when at most this share of chunks contain it
 rerank_on: false          # KB:SPEC (§5.5) cross-encoder re-ranks the k_candidates, keeps k_final; first use downloads the model
                           # KB:DECISION (§7 stage 3) off: ties at 150 tokens, hurts at 250 (−14 pts on human questions)
 k_final: 10               # KB:DECISION (§7 stage 4) 10 vs 20 tie; the smaller budget. Was 8, an untested October default
