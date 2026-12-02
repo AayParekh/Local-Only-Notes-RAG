@@ -12,7 +12,7 @@ This README has two parts: **how to run it**, and **a timeline of how the system
 | Evaluation harness (retrieval, context recall, answer scoring, hand review) | done |
 | Retrieval configuration | being redone top-down on the new dev set (`context.md` §7); previous lock: dense, bge-small, 150-token chunks, all kinds, no reranker |
 | Answer quality | in progress: the model is the bottleneck, not retrieval |
-| Holdout run, tools/agent loop, local web page | not started |
+| Holdout run, tools/agent loop, MCP server and skill | not started |
 
 Current config (`config.yaml`): `BAAI/bge-small-en-v1.5`, `chunk_tokens: 150`, `overlap_tokens: 50`, `search_method: dense`, `k_candidates: 50`, `k_final: 10`, `rerank_on: false`, answers from `gemma4:e4b` through Ollama with `prompt_version: v3` (list questions get the whole top note), graded by `gemma4:12b`.
 
@@ -193,6 +193,6 @@ Built `rerank.py` (`bge-reranker-base`, re-ranks the 50 candidate chunks and kee
 2. Generation fixes for the 9 `incomplete` replies: a prompt that asks for every item, passage order and grouping, and a larger `k_final` (12 to 16), which gets three more questions into context at the risk of the small model hedging.
 3. Fix or exclude the six questions whose phrases are not in their gold notes.
 4. Run the holdout once, on the final configuration, and write up results by category.
-5. Optional: deterministic tools and an agent loop (spec 5.9), and a local-only web page (5.10).
+5. Optional: deterministic tools and an agent loop (spec 5.9), and an MCP server and skill (5.10).
 
 Honest limits: the evaluation set is small (50 dev questions, 42 answerable), per-category cells have 5 to 12 questions, the answer metric is a lower bound that measures wording, and all tuning so far used dev only.
