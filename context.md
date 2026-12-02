@@ -171,7 +171,10 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 - Commit code before a batch of runs: the log stores the commit hash but not uncommitted edits.
 - Sweeps invite overfitting. Sweep within one stage, lock the winner, and treat the top row as a candidate, not a finding.
 
-**5.9 Tools and agentic phase** **[planned]**
+**5.9 Tools and agentic phase** **[skipped]**
+
+Skipped by the owner (2026-12-02): neither the tools nor the agent loop will be built, and stage 5 goes straight to the holdout. Phase A's list path already exists as v3; its pick path cannot be triggered (the router finds 7% of pick questions) and dates are unreliable. The loop would add latency, context pressure and run-to-run noise, and could only show a large gain on 9 multi-note questions. The design is kept below for reference.
+
 - **Deterministic tools** (`tools.py`), plain code with no model:
   - `search(query, kinds)`: the existing retrieval.
   - `read_note(note_id)`: whole note in original order. Targets `list` questions.
@@ -183,7 +186,7 @@ The package and repo are still named `journal_rag` / `journal-rag`. Renaming is 
 
 **5.10 MCP server and skill** (`mcp_server.py`) **[planned, last; replaces the local web page]**
 - **Use case:** someone who keeps notes in Obsidian, Notion or Day One installs this and calls it from an MCP client to search their own notes. Packaged as an MCP server plus a skill (a short instruction file saying when to call the tools and how to read the results).
-- **Tools (draft):** `search_notes(query, k)` returns ranked passages with note id, title, `kind` and score. `ask_notes(question)` returns the answer with its citations and citation-check status, from the same `answer_question` as the CLI, including the v3 router. The deterministic tools of §5.9 (`read_note`, `grep`) can be exposed too. No tool writes to the notes.
+- **Tools (draft):** `search_notes(query, k)` returns ranked passages with note id, title, `kind` and score. `ask_notes(question)` returns the answer with its citations and citation-check status, from the same `answer_question` as the CLI, including the v3 router. The §5.9 tools are not built (skipped); a `read_note` or `grep` tool would be new work here. No tool writes to the notes.
 - **Transport:** stdio, a local process the client starts. No network listener, no external scripts, fonts or analytics. Load the models once at startup. Do not store questions by default. Logs keep ids, counts and scores only (§2).
 - **Privacy, decided (2026-12-02): local-only client.** The server is meant for an MCP client whose model also runs on the user's machine, so no note text leaves it. A hosted client (Claude, ChatGPT) would receive every passage or answer a tool returns, which breaks §1's constraint, so the skill and README say it is not supported and the server does not try to detect it. The tools may return passages freely (the local client reads them), but logs still keep ids, counts and scores only (§2). Consequence for the eval: the client's own model now writes some answers, so `ask_notes` (e4b with the v3 router) stays the measured path and `search_notes` is judged on context recall only. Open: which local client to test against (one that speaks MCP over stdio and runs an Ollama model).
 - **Sources:** the pipeline reads a folder of `.md` files. Obsidian vaults already are one. Notion's markdown export and Day One's export (JSON or markdown) need a small converter into that folder, and each has its own title and date conventions and attachment folders (§1, §10 item 4). Config: a `notes_dir` path and nothing else per user; the models and index stay local.
@@ -219,7 +222,7 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 | 3b | the stage-1 runner-up with the stage 2–3 winners | interaction check | `compare --metric context` |
 | 4 | `--answers` on `chunk_tokens` 150/250 × budget ~1,200/~2,400 tokens (`k_final` derived) × answer-model candidates | chunk size, `k_final`, LLM | `compare --metric judge`, hand review |
 | 5 | prompt, passage order, URL cleanup | generation | judge, hand review |
-| 6 | tools, then agent (§5.9) | | per category |
+| 6 | tools, then agent (§5.9): **skipped** (2026-12-02) | | |
 | 7 | holdout, once, on the final one or two configurations | | |
 
 Stage 4 chooses the chunk size, the budget and the answer model together, because all three change what the model reads and may depend on who reads it. Context recall does not depend on the LLM, so retrieval is locked first, but the 4B model got worse with more passages (§5.6) and a bigger one may not. Chunk size decides how the budget is split (~8 short passages or ~5 long ones). `k_final` decides how big the budget is.
@@ -311,7 +314,7 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
        - v2 against v1 on the 12 questions where they differ (owner's verdicts where both exist, else v1's judge verdict): v2 better on 5 (q24 q46; q29 q52 q85 against v1's judge), v1 better on 3 (q125 q20; q78 against v1's judge), same on 2 (q106 both y by hand, the judge's v1 n was a false fail; q62), unsettled 2 (q105 v1, q128 v2). v2 ahead by 1 to 3 of 90: a tie.
 
      **Decision: keep v1.** A tie keeps the simpler prompt, and v2 also loses 18 points of citation checks and pads lists. A tighter v3 would be one more prompt for every type, the trade v2 showed; per-type prompts belong to routing (stage 5b). Next: `route_check` before the passage-order variant, since a pick path would carry passage order.
-    2. **Passage order:** best passage last, nearest the question; or grouped by note in date order (helps pick questions that need the newest entry).
+    2. **Passage order:** best passage last, nearest the question. Written as `prompt_version` v4: v3 with the passages printed worst first, each keeping its number, so the system prompts and citation check are unchanged. It reorders every question, not only lists. Compare with the v3 run under the rare-word boost, `20261202T163434`. (Grouping by note in date order is dropped: dates are not reliable, see Pick below.)
     3. **URL and image-link cleanup** in the text sent to the model only, so the index and stages 1–3 stay valid.
   - **Reading:** a variant is kept only if it beats the current best outside the tie (~5 points); on a tie keep the simpler prompt. Look at per-category judge_acc too: a variant aimed at lists may move list questions alone. For a variant that wins or ties for the lead, hand-check the questions where its verdicts differ from the current best's, as in stage 4 (the judge is still the answer model's family).
   - Prompt variants are written after reading dev failures, so dev scores flatter them; the holdout (stage 7) is the check.
@@ -404,8 +407,8 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 9 | Reranker | done on the old set (off); re-tested in §7 stage 3 |
 | 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | done: blind check on the first stage-4 run; e4b vs 9b hand tie-break (stage 4) |
 | 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | in progress: stage 4 done (gemma4:e4b, 150, `k_final` 10); stage 5: v2 tied (kept v1), v3 list routing locked; 5c rare-word boost locked (0.05 / 0.01) |
-| 11 | Tools, phase A | planned |
-| 12 | Agent loop, phase B | planned |
+| 11 | Tools, phase A | skipped (§5.9); the list path is v3 |
+| 12 | Agent loop, phase B | skipped (§5.9) |
 | 13 | Holdout run, write-up, README with a small synthetic notes set | planned |
 | 14 | MCP server and skill (§5.10): local-only client chosen; tools, converters for Notion and Day One exports, synthetic-set check | planned |
 

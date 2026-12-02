@@ -65,6 +65,8 @@ SYSTEM_LIST = (
     "6. If passages conflict, say so and cite both. Never guess."
 )
 
+# KB:SPEC (§7 stage 5, variant 2) v4 = v3 with the passages printed worst first, so the best one sits next to the question.
+# Each keeps its number ([1] is still the best), so the prompts and check_citations are unchanged.
 # KB:DECISION (§7 stage 5) config `prompt_version` names the whole generation variant (system prompt, routing, context),
 # so compare tells stage-5 runs apart. Never edit a version once a run used it; add a new one.
 # KB:DECISION (§7 stage 5b) v3 = v1 for every question the router does not call a list; a list gets the whole top note
@@ -74,6 +76,7 @@ VARIANTS = {
     "v2": {"system": SYSTEM_V2},
     "v3": {"system": SYSTEM_V1, "route": True, "list_system": SYSTEM_LIST, "list_note_tokens": 2000},
 }
+VARIANTS["v4"] = {**VARIANTS["v3"], "best_last": True}
 
 
 def variant(cfg):
@@ -129,8 +132,10 @@ def norm(s):
     return " ".join(s.translate(_QUOTES).lower().split())
 
 # Labels the chunks with numbers, and builds a prompt for the LLM that includes the question and the numbered passages.
-def build_prompt(question, passages):
+def build_prompt(question, passages, best_last=False):
     blocks = [f"[{n}] {text}" for n, text in enumerate(passages, 1)]
+    if best_last:   # print order only; the numbers stay with their passages
+        blocks.reverse()
     return "PASSAGES\n\n" + "\n\n".join(blocks) + f"\n\nQUESTION: {question}"
 
 # Flags an answer with problems, such as citing a passage that doesn't exist, or quoting text that isn't in the cited passage.
@@ -258,7 +263,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         model=cfg["llm_model"],
         messages=[
             {"role": "system", "content": system},
-            {"role": "user", "content": build_prompt(question, passages)},
+            {"role": "user", "content": build_prompt(question, passages, variant(cfg).get("best_last", False))},
         ],
         # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
         options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
