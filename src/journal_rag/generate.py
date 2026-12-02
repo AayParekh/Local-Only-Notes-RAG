@@ -189,23 +189,30 @@ def note_window(chunks, hit, max_tokens):
 _router_state = {"think_arg": True}
 
 
-def build_context(question, cfg, chunks, hits):
-    """(system prompt, passages, route). Without routing, or when the router does not say list: the variant's prompt
-    and the ranked chunks. For a list: the top hit's note (or the window around it) as passage [1], then the ranked
-    chunks not already inside it, and the list prompt. The top k_final chunks are always all sent, in or after [1]."""
+def assemble_context(cfg, chunks, hits, label):
+    """(system prompt, passages, note_id of each passage) for a router label ("" when not routed). Not list: the
+    variant's prompt and the ranked chunks. List (routed variants only): the top hit's note (or the window around it)
+    as passage [1], then the ranked chunks not already inside it, and the list prompt. The top k_final chunks are
+    always all sent, in or after [1]. Deterministic, so audit_replies.py rebuilds a saved reply's passages with it."""
     v = variant(cfg)
-    passages = [chunks.at[i, "text"] for i, _ in hits]
-    if not v.get("route") or not hits:
-        return v["system"], passages, ""
-    label = router.route(client(), cfg["llm_model"], question, _router_state)
-    if label != "list":
-        return v["system"], passages, label
+    if label != "list" or not v.get("route") or not hits:
+        return v["system"], [chunks.at[i, "text"] for i, _ in hits], [chunks.at[i, "note_id"] for i, _ in hits]
     # KB:LIMIT the list path trusts the top chunk's note to hold the list (MRR ~0.83 at the note level); if the list sits
     # in the second note, it is still sent as ordinary chunks, as in v1.
     note_text, window = note_window(chunks, hits[0][0], v["list_note_tokens"])
     inside = set(window)
-    rest = [chunks.at[i, "text"] for i, _ in hits if i not in inside]
-    return v["list_system"], [note_text, *rest], label
+    rest = [i for i, _ in hits if i not in inside]
+    return (v["list_system"], [note_text, *(chunks.at[i, "text"] for i in rest)],
+            [chunks.at[hits[0][0], "note_id"], *(chunks.at[i, "note_id"] for i in rest)])
+
+
+def build_context(question, cfg, chunks, hits):
+    """(system prompt, passages, route): asks the router when the variant routes, then assemble_context."""
+    label = ""
+    if variant(cfg).get("route") and hits:
+        label = router.route(client(), cfg["llm_model"], question, _router_state)
+    system, passages, _ = assemble_context(cfg, chunks, hits, label)
+    return system, passages, label
 
 
 def model_params_b(name):
