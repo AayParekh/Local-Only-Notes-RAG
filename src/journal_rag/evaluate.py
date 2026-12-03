@@ -24,8 +24,8 @@ An `all` question with more than 5 gold notes cannot reach 100% recall@5, so it 
 recall@5 averages and reported at recall@20 and recall@50 instead.
 
 Privacy: prints ids, counts and scores only. last_run.csv (ids and ranks) and answers_last.csv (the
-model's replies) go to the private data folder; eval/results.csv and eval/per_question/<run_id>.csv have
-settings, ids and scores, no text. compare.py pairs the per-question files to test differences.
+model's replies, with their thinking text when think is on) go to the private data folder; eval/results.csv and
+eval/per_question/<run_id>.csv have settings, ids and scores, no text. compare.py pairs the per-question files to test differences.
 
 Speed and tokens are logged too: search_ms (median ms per retrieval search) always; with --answers, per reply the
 seconds and Ollama's prompt and reply token counts, and per run answer_s (median seconds per reply), prompt_tokens and
@@ -184,7 +184,8 @@ def run_signature(cfg, args, q_hash):
 
 
 STAT_COLS = ["wall_s", "gen_s", "load_s", "prompt_tokens", "reply_tokens"]   # generate.reply_stats, per reply
-ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", *STAT_COLS, "answer"]
+ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", *STAT_COLS, "answer",
+               "thinking"]   # KB:PRIVACY answer and thinking are text: these files stay in the private data folder
 
 
 def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
@@ -215,7 +216,8 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
               + (f"  routed {label}" if label else "") + ("  (reply cut off at the token cap)" if cut else ""))
         row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
                                  citations_ok=not problems, truncated=cut, route=label,
-                                 **{c: round(stats[c], 3) for c in STAT_COLS}, answer=reply)])[ANSWER_COLS]
+                                 **{c: round(stats[c], 3) for c in STAT_COLS}, answer=reply,
+                                 thinking=stats["thinking"])])[ANSWER_COLS]
         row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
         done.append(r.id)
     ans = pd.read_csv(partial, dtype=str, keep_default_na=False)

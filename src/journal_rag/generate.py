@@ -293,7 +293,7 @@ def reply_stats(r, started):
 
 # Answer the question using the passages, and check that the citations are valid. Returns the answer text, the hits
 # (index and score), the passages sent, a list of problems with the citations, the router's label ("" if not routed),
-# and the reply's speed and token counts (reply_stats).
+# and the reply's stats: speed and token counts (reply_stats) plus `thinking`, the thinking text ("" when think is off).
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
                     k=None, chunk_ids=None):
     check_local(cfg["llm_model"])
@@ -319,13 +319,20 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
         think=think,
     )
-    text = re.sub(r"<think>.*?</think>", "", r["message"]["content"], flags=re.S).strip() # remove the thinking text if present
+    content = r["message"]["content"]
+    text = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip() # remove the thinking text if present
+    # KB:PRIVACY thinking quotes the passages: evaluate saves it with the reply in the private data folder; never print it
+    # or put it in eval/. It is not part of the reply, so the citation check, judge and review sheet do not see it.
+    # Ollama returns it apart from the content; a model that writes <think> tags into the content is covered too.
+    thought = [r["message"].get("thinking") or "", *re.findall(r"<think>(.*?)</think>", content, flags=re.S)]
+    thinking = "\n\n".join(t.strip() for t in thought if t.strip())
     # KB:GOTCHA lfm3:1.7b with think=False reasons aloud in the reply, untagged, so the line above misses it, and quotes
-    # before [n]; its v3 runs 20261202T114313-123447 scored drafts. Run it with `think: true` (the thinking is dropped).
+    # before [n]; its v3 runs 20261202T114313-123447 scored drafts. Run it with `think: true`
+    # (the thinking stays out of the reply).
     problems = check_citations(text, passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")
-    return text, hits, passages, problems, label, reply_stats(r, started)
+    return text, hits, passages, problems, label, {**reply_stats(r, started), "thinking": thinking}
 
 
 def main():

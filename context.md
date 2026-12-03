@@ -394,6 +394,8 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 
 **pass@k and pass^k** (`pass_at_k.py`). Answers run at temperature 0.1 with no seed, so one run is one sample. The script makes judged answer runs of one configuration until there are k (5, fixed before the holdout), reusing any that exist, and reports pass@j (at least one of j runs passes a question) and pass^j (all j do) for j = 1..k, per category, with the unstable questions. pass@1 is the mean judge accuracy. Run it on dev first: it rehearses the holdout command, gives the dev figure to compare the holdout with, and sizes run-to-run noise for later experiments. The v5 run `20261202T213142` counts as a dev repeat, but v5 was locked because that run scored high, so a dev figure that includes it may read slightly high.
 
+**Thinking text.** From 2026-12-03 an answer run saves each reply's thinking in a `thinking` column of `<data>/answers/<run_id>.csv` (blank when `think` is off). It is for reading only: the judge, citation check and review sheet see the reply alone.
+
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 
 **Rules.**
