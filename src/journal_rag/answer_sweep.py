@@ -75,15 +75,15 @@ def cell_cfg(cfg, model, size, k):
     return c
 
 
-def matches(rec, ccfg, q_hash):
+def matches(rec, ccfg, q_hash, split=SPLIT):
     """A results row or a partial run's signature that was made with exactly these settings and question file."""
     # rows and signatures written before a key was logged get its old value, as in compare.py
     return (all(same(rec.get(k) or OLD_ROW_DEFAULTS.get(k, ""), ccfg[k]) for k in LOGGED_KEYS)
-            and same(rec.get("questions_sha", ""), q_hash) and same(rec.get("split", ""), SPLIT)
+            and same(rec.get("questions_sha", ""), q_hash) and same(rec.get("split", ""), split)
             and same(rec.get("kinds", KINDS) or KINDS, KINDS))
 
 
-def answered_runs(ccfg, q_hash):
+def answered_runs(ccfg, q_hash, split=SPLIT):
     """Rows of results.csv for answer runs of this cell on the current question file, oldest first."""
     if not RESULTS_PATH.exists():
         return pd.DataFrame()
@@ -91,13 +91,13 @@ def answered_runs(ccfg, q_hash):
     if "n_answers" not in res.columns:
         return pd.DataFrame()
     res = res[res["n_answers"] != ""]
-    return res[[matches(r, ccfg, q_hash) for r in res.to_dict("records")]]
+    return res[[matches(r, ccfg, q_hash, split) for r in res.to_dict("records")]]
 
 
-def stopped_run(cfg, ccfg, q_hash):
+def stopped_run(cfg, ccfg, q_hash, split=SPLIT):
     """run_id of a saved partial answer run with these settings, or None. The .json holds settings only, no text."""
     for sig in sorted((cfg["data_root"] / "answers").glob("*.partial.json")):
-        if matches(json.loads(sig.read_text()), ccfg, q_hash):
+        if matches(json.loads(sig.read_text()), ccfg, q_hash, split):
             return sig.name.removesuffix(".partial.json")
     return None
 

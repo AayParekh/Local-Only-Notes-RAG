@@ -48,7 +48,8 @@ uv run python -m journal_rag.judge             # local model grades the latest a
 uv run python -m journal_rag.compare --metric judge   # answer runs ranked by the judge
 uv run python -m journal_rag.review_answers init | summary | rescore   # summary also compares the judge with you
 uv run python -m journal_rag.review_answers judge-check --run RUN_ID   # sheet: you vs judge vs phrase score, who is right
-uv run python -m journal_rag.evaluate --split holdout --confirm-holdout   # once, at the very end
+uv run python -m journal_rag.pass_at_k        # 5 judged dev runs of the current config: pass@j, pass^j
+uv run python -m journal_rag.pass_at_k --split holdout --confirm-holdout   # once, at the very end
 ```
 
 Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DECISION, GOTCHA, PRIVACY, LIMIT, TODO). Import order is enforced with `uv run ruff check --select I --fix src`.
@@ -78,6 +79,7 @@ Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DEC
 | `compare_context.py` | does re-ranking help context recall? each reranked run against its matching baseline |
 | `review_answers.py` | your own verdicts on model replies, and how the automatic scorer and the judge compare |
 | `judge.py` | a local model grades replies against your reference answers (y / p / n) |
+| `pass_at_k.py` | pass@k and pass^k over repeated answer runs of one configuration |
 | `textnorm.py` | text matching rules shared by the scorer and the validator |
 | `topics.py`, `tag.py` | side project (spec §12): BERTopic topics, then a local model suggests tags per note from your vocabulary |
 

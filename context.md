@@ -223,7 +223,7 @@ So tune upstream first. Grid within a stage (knobs in one stage interact, e.g. c
 | 4 | `--answers` on `chunk_tokens` 150/250 × budget ~1,200/~2,400 tokens (`k_final` derived) × answer-model candidates | chunk size, `k_final`, LLM | `compare --metric judge`, hand review |
 | 5 | prompt, passage order, URL cleanup | generation | judge, hand review |
 | 6 | tools, then agent (§5.9): **skipped** (2026-12-02) | | |
-| 7 | holdout, once, on the final one or two configurations | | |
+| 7 | holdout, once, on the final one or two configurations: 5 answer runs each (`pass_at_k --split holdout --confirm-holdout`) | | pass@j, pass^j |
 
 Stage 4 chooses the chunk size, the budget and the answer model together, because all three change what the model reads and may depend on who reads it. Context recall does not depend on the LLM, so retrieval is locked first, but the 4B model got worse with more passages (§5.6) and a bigger one may not. Chunk size decides how the budget is split (~8 short passages or ~5 long ones). `k_final` decides how big the budget is.
 - `k_final` is derived from the budget, not swept on its own: 10 and 20 at 150 tokens, 6 and 12 at 250, the chunks that fit each budget on average (`budget_chunks`). Chunks run shorter than `chunk_tokens` (~120 and ~200 tokens), so `budget / chunk_tokens` undercounts. Sweeping `k_final=10,20` at both sizes would give 250-token chunks ~1.7× the budget.
@@ -391,6 +391,8 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
   - The judge first passed 24 of the 32 empty v3 replies (it showed 71.1%, and 63.3% for v1). An empty reply is now n by rule in `judge.py`, and both runs were re-judged. Earlier runs have no empty replies.
   - **Hand check** (v3 against e4b v3: the 11 questions LFM finished where the verdicts differed): the judge had 1 false fail (q128) and no false pass on LFM. With the owner's verdicts, LFM alone right on 6, e4b alone on 3, both on 2: too few to separate them. With the reviewed corrections on both runs, LFM has 41 of 90 and e4b 52. On the 58 questions LFM finished, 41 against 38, which favours LFM because its unfinished questions are left out.
   - **Not tried:** a higher thinking cap (owner stopped: replies would be slower still); thinking off with a forced JSON format (tested on made-up passages only: under 1 s, but weak citations and some stuck replies; owner does not want thinking off).
+
+**pass@k and pass^k** (`pass_at_k.py`). Answers run at temperature 0.1 with no seed, so one run is one sample. The script makes judged answer runs of one configuration until there are k (5, fixed before the holdout), reusing any that exist, and reports pass@j (at least one of j runs passes a question) and pass^j (all j do) for j = 1..k, per category, with the unstable questions. pass@1 is the mean judge accuracy. Run it on dev first: it rehearses the holdout command, gives the dev figure to compare the holdout with, and sizes run-to-run noise for later experiments. The v5 run `20261202T213142` counts as a dev repeat, but v5 was locked because that run scored high, so a dev figure that includes it may read slightly high.
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
 
