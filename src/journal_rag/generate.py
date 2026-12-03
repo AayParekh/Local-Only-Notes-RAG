@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import time
+from urllib.parse import urlsplit
 
 import ollama
 
@@ -15,7 +16,7 @@ from journal_rag.search import search
 # Say 'NOT FOUND' rather than guess
 # KB:SPEC (§5.6) prototype. Known failure modes: more passages can hurt (3 right, 5 hedged, 8 NOT FOUND on one fact question),
 # wrong citation numbers, "NOT FOUND" appended to a long answer, partial answers to broad "what did I do" questions.
-# KB:TODO (§7 stage 5) generation fixes: passage dates for pick, URL cleanup, each as a new prompt_version.
+# KB:TODO (§7 stage 5) generation fix not tried: passage dates for pick, as a new prompt_version.
 SYSTEM_V1 = (
     "You answer questions about the user's personal notes. "
     "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
@@ -77,6 +78,9 @@ VARIANTS = {
     "v3": {"system": SYSTEM_V1, "route": True, "list_system": SYSTEM_LIST, "list_note_tokens": 2000},
 }
 VARIANTS["v4"] = {**VARIANTS["v3"], "best_last": True}
+# KB:SPEC (§7 stage 5, variant 3) v5 = v4 with links cleaned in the passages sent (clean_links). Search and the index
+# still see the stored text.
+VARIANTS["v5"] = {**VARIANTS["v4"], "clean_links": True}
 
 
 def variant(cfg):
@@ -161,6 +165,29 @@ def check_citations(answer, passages):
             problems.append(f"quote after [{n}] is not in passage {n}")
     return problems
 
+# Image links: Obsidian ![[file.png]] (not ![[Another note]]) and markdown ![alt](target).
+_IMAGE = re.compile(r"!\[\[[^\]]*\.(?:png|jpe?g|gif|webp|heic|svg|bmp|tiff?)(?:\|[^\]]*)?\]\]"
+                    r"|!\[[^\[\]]*\]\((?:[^()\n]|\([^()\n]*\))*\)", re.I)
+# [visible text](target); the target has no spaces but may hold one level of parentheses.
+_LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)")
+_URL = re.compile(r'https?://[^\s<>\[\]"]+')
+
+
+def _site(m):
+    """A web address cut to its site name, keeping the sentence punctuation after it."""
+    url, tail = m[0], ""
+    while url[-1] in ".,;:!?'" or (url[-1] == ")" and url.count("(") < url.count(")")):
+        url, tail = url[:-1], url[-1] + tail
+    return urlsplit(url).netloc.removeprefix("www.") + tail
+
+
+def clean_links(text):
+    """Passage text without image links, with markdown links cut to their visible text and bare web addresses to the
+    site name."""
+    # KB:LIMIT a question that asks for a link itself cannot be answered from cleaned text: only the site name is left.
+    return _URL.sub(_site, _LINK.sub(r"\1", _IMAGE.sub("", text)))
+
+
 def join_chunks(texts):
     """Chunks of one note, in order, as one text. Consecutive chunks share whole trailing units (§5.2 overlap), so the
     longest run of paragraphs that ends one chunk and starts the next is kept once."""
@@ -200,8 +227,16 @@ def assemble_context(cfg, chunks, hits, label):
     """(system prompt, passages, note_id of each passage) for a router label ("" when not routed). Not list: the
     variant's prompt and the ranked chunks. List (routed variants only): the top hit's note (or the window around it)
     as passage [1], then the ranked chunks not already inside it, and the list prompt. The top k_final chunks are
-    always all sent, in or after [1]. Deterministic, so audit_replies.py rebuilds a saved reply's passages with it."""
+    always all sent, in or after [1]. A clean_links variant cleans the passages last, after the note window is built.
+    Deterministic, so audit_replies.py rebuilds a saved reply's passages with it."""
     v = variant(cfg)
+    system, passages, notes = _select_passages(v, chunks, hits, label)
+    if v.get("clean_links"):
+        passages = [clean_links(p) for p in passages]
+    return system, passages, notes
+
+
+def _select_passages(v, chunks, hits, label):
     if label != "list" or not v.get("route") or not hits:
         return v["system"], [chunks.at[i, "text"] for i, _ in hits], [chunks.at[i, "note_id"] for i, _ in hits]
     # KB:LIMIT the list path trusts the top chunk's note to hold the list (MRR ~0.83 at the note level); if the list sits
@@ -307,7 +342,8 @@ def main():
         row = chunks.loc[hits[0][0]]
         print(f"[1] note of the top hit, {len(passages[0].split())} words | {row['kind']} | {row['title']}")
         print("    " + " ".join(passages[0].split())[:args.chars])
-        shown = [(i, s) for i, s in hits if chunks.at[i, "text"] in passages[1:]]
+        clean = clean_links if variant(cfg).get("clean_links") else str
+        shown = [(i, s) for i, s in hits if clean(chunks.at[i, "text"]) in passages[1:]]
     for n, ((i, score), text_) in enumerate(zip(shown, passages[len(passages) - len(shown):]), len(passages) - len(shown) + 1):
         row = chunks.loc[i]
         print(f"[{n}] {score:.3f} | {row['kind']} | chunk #{row['chunk_id'].split('#')[-1]} | {row['title']}")
