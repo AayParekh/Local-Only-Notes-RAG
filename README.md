@@ -11,11 +11,11 @@ This README has two parts: **how to run it**, and **a timeline of how the system
 | Ingest, chunk, embed, dense/BM25/hybrid search, cited answers | done |
 | Evaluation harness (retrieval, context recall, answer scoring, hand review) | done |
 | Retrieval configuration | being redone top-down on the new dev set (`context.md` §7); previous lock: dense, bge-small, 150-token chunks, all kinds, no reranker |
-| Answer quality | in progress: the model is the bottleneck, not retrieval |
+| Answer quality | tuning done on the dev set (`context.md` §7 stages 4–5); holdout not yet run |
 | Holdout run, MCP server and skill | not started |
 | Tools and agent loop | skipped (spec 5.9) |
 
-Current config (`config.yaml`): `BAAI/bge-small-en-v1.5`, `chunk_tokens: 150`, `overlap_tokens: 50`, `search_method: dense` with a small boost for rare question words (`rare_boost: 0.05`), `k_candidates: 50`, `k_final: 10`, `rerank_on: false`, answers from `gemma4:e4b` through Ollama with `prompt_version: v4` (list questions get the whole top note; the best passage is printed last), graded by `gemma4:12b`.
+Current config (`config.yaml`): `BAAI/bge-small-en-v1.5`, `chunk_tokens: 150`, `overlap_tokens: 50`, `search_method: dense` with a small boost for rare question words (`rare_boost: 0.05`), `k_candidates: 50`, `k_final: 10`, `rerank_on: false`, answers from `gemma4:e4b` through Ollama with `prompt_version: v5` (list questions get the whole top note; the best passage is printed last; links are cleaned out of the passages), graded by `gemma4:12b`.
 
 ## Running it
 
