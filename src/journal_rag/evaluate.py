@@ -54,6 +54,7 @@ from journal_rag.embed import load_index
 from journal_rag.generate import (
     answer_question,
     ANSWER_TOKEN_CAP,
+    check_local,
     CUT_OFF,
     model_params_b,
     variant_sha,
@@ -263,6 +264,8 @@ def main():
 
     cfg = load_config()
     apply_overrides(cfg, args.set)
+    if args.answers:
+        check_local(cfg["llm_model"])   # before anything is saved or loaded
     original = cfg["questions_file"]
     path = original.with_name("questions_clean.csv")   # KB:SPEC (§5.7) prep_questions writes it here
     q = load_questions(path, original)

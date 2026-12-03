@@ -11,6 +11,7 @@ from journal_rag import router
 from journal_rag.config import load_config
 from journal_rag.embed import load_index
 from journal_rag.search import search
+from journal_rag.suggest_questions import ensure_local
 
 # Forces the model to use only the passages provided, and to cite them in square brackets with a short quote.
 # Say 'NOT FOUND' rather than guess
@@ -122,6 +123,19 @@ def client():
     if _client is None:
         _client = ollama.Client(timeout=REQUEST_TIMEOUT_S)
     return _client
+
+
+_local_models = set()   # names already checked, so a run asks Ollama once
+
+
+def check_local(model):
+    """Exit unless `model` is an installed Ollama model that runs on this laptop."""
+    # KB:PRIVACY (§2) the answer and router prompts hold question and note text. answer_question calls this before either
+    # is sent; evaluate and main also call it first, to fail before the slow loading.
+    # KB:LIMIT checks the model, not the server: an OLLAMA_HOST that points at another machine is not caught.
+    if model not in _local_models:
+        ensure_local(client(), model)
+        _local_models.add(model)
 
 
 # The regex matches a citation like [2] "exact words from the passage". It captures the number and the quoted text. 
@@ -282,6 +296,7 @@ def reply_stats(r, started):
 # and the reply's speed and token counts (reply_stats).
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
                     k=None, chunk_ids=None):
+    check_local(cfg["llm_model"])
     started = time.perf_counter()
     # KB:GOTCHA chunk_ids bypasses retrieval (debugging aid, `--chunk-ids`); it ignores kinds and k.
     # If the keyword is in other chunks of the hit's note but not the one sent, search ranked the note right and generation got the wrong
@@ -324,6 +339,7 @@ def main():
     args = ap.parse_args()
 
     cfg = load_config()
+    check_local(cfg["llm_model"])
     model, chunks, vecs = load_index(cfg)
     text, hits, passages, problems, label, stats = answer_question(
         args.question, cfg, model, chunks, vecs, args.kinds, args.think, args.k, args.chunk_ids)
