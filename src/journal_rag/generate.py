@@ -95,25 +95,33 @@ SYSTEM_LIST_V6 = SYSTEM_LIST.replace(_OPENING, _OPENING + TITLE_RULE, 1)
 TITLE_CHARS = 100   # as chunk.py's header
 VARIANTS["v6"] = {**VARIANTS["v5"], "system": SYSTEM_V6, "list_system": SYSTEM_LIST_V6, "titles": True}
 
-# KB:SPEC (§7 stage 5, variant 5) v7 = v6 plus list_items, a tool in code the model can call: the owner's review found
-# answers that are implied by a list (a count of 20 listed names; "first" = item 1 of a numbered list). Code counts and
-# numbers the items; the model picks the passage. Built on v6 before v6's result: if v6 is not kept, v7 moves onto v5.
-TOOL_RULE = ("You can call the tool list_items with a passage number. It returns the bullet and numbered lists in that "
-             "passage, each with its items numbered in order and counted by code. When the question asks how many, "
-             "which came first or last, or where something sits in a list, call it for the passage that holds the list "
-             "and answer from its result, saying what was counted, like: 20 names listed in [2]. An answer that follows "
-             "from such a count or order counts as found in the passages. Cite and quote as usual.\n")
+# KB:SPEC (§7 stage 5, variant 5) v7 = v6 plus list_items, a tool in code: the owner's review found answers implied by a
+# list (a count of listed names; "first" = item 1 of a numbered list). Code counts and numbers the lists of a passage's
+# whole note (from notes.parquet: a fact-routed question gets chunks, and a list can span two); the model only picks the
+# passage. Built on v6 before v6's result: if v6 is not kept, v7 moves onto v5.
+# KB:GOTCHA (tests 2026-12-04, made-up notes) under the full answer prompt e4b never called the tool, wherever the rule
+# sat (system prompt, its end, the user message), and once copied the rule's example phrase into a quote. Under a short
+# prompt of its own it called it for "how many" and "last" and for nothing else (2 of 2 each, <1 s warm). So v7 asks
+# twice: a selection call with TOOL_SELECT and the tool offered, then the v6 answer with the results after the passages.
+TOOL_SELECT = ("You decide whether a question about a person's notes needs the tool list_items, which counts and numbers "
+               "the items of the lists in a passage's note. Call list_items for the passage that holds the list when the "
+               "question asks how many, which came first or last, or where something sits in a list. Otherwise reply "
+               "with: no tool.")
+TOOL_RULE = ('After the passages there may be LIST COUNTS: every bullet and numbered list of the whole note a passage '
+             "comes from, its items numbered in order and counted by code. For a question about how many, which came "
+             "first or last, or where something sits in a list, answer from them and say what was counted. Such an "
+             "answer counts as found in the passages. Cite and quote the passage as usual.\n")
 SYSTEM_V7 = SYSTEM_V6.replace(TITLE_RULE, TITLE_RULE + TOOL_RULE, 1)
 SYSTEM_LIST_V7 = SYSTEM_LIST_V6.replace(TITLE_RULE, TITLE_RULE + TOOL_RULE, 1)
 LIST_TOOL = {"type": "function", "function": {
     "name": "list_items",
-    "description": "The bullet and numbered lists in one passage: each list's items, numbered in order, and how many.",
+    "description": "The bullet and numbered lists in one passage's note: each list's items, numbered in order, and how many.",
     "parameters": {"type": "object", "required": ["passage"], "properties": {
         "passage": {"type": "integer", "description": "the passage number, e.g. 2 for passage [2]"}}}}}
-TOOL_ROUNDS = 2       # rounds of tool calls before the model must answer without tools
-MAX_TOOL_ITEMS = 200  # items shown per list; the count is always the full one
+MAX_TOOL_CALLS = 2    # passages whose notes are listed per question
+MAX_TOOL_ITEMS = 200  # item lines shown per tool result; counts are always the full ones
 VARIANTS["v7"] = {**VARIANTS["v6"], "system": SYSTEM_V7, "list_system": SYSTEM_LIST_V7, "tools": ["list_items"],
-                  "tool_rounds": TOOL_ROUNDS, "tool_version": 1}
+                  "tool_select": TOOL_SELECT, "tool_version": 3}
 
 
 def variant(cfg):
@@ -259,20 +267,42 @@ def find_lists(text):
     return lists
 
 
-def list_items(passages, n):
-    """The list_items tool's result for passage n (1-based), as text for the model."""
+_notes = {}
+
+
+def whole_note(cfg, note_id, clean=False):
+    """A note's original text, from ingest's notes.parquet (not rebuilt from chunks: chunk overlap can fall inside a
+    paragraph, which join_chunks does not undo, and a list would count twice); links cleaned for a clean_links variant."""
+    path = cfg["processed_dir"] / "notes.parquet"
+    if path not in _notes:
+        import pandas as pd  # lazy: only a tool variant needs it here
+        df = pd.read_parquet(path, columns=["note_id", "text"])
+        _notes[path] = dict(zip(df["note_id"], df["text"]))
+    text = _notes[path].get(note_id, "")
+    return clean_links(text) if clean else text
+
+
+def list_items(passages, notes, note_text, n):
+    """The list_items tool's result for passage n (1-based), as text for the model: every list of the passage's whole
+    note (note_text(note_id) gives it), lists that share items with the passage marked. Item lines are capped at
+    MAX_TOOL_ITEMS in all; counts are always full."""
     if not isinstance(n, int) or not 1 <= n <= len(passages):
         return f"There is no passage [{n}]; the passages are numbered 1 to {len(passages)}."
-    lists = find_lists(passages[n - 1])
+    lists = find_lists(note_text(notes[n - 1]))
     if not lists:
-        return f"Passage [{n}] has no bullet or numbered list."
-    out = [f"Passage [{n}] has {len(lists)} list{'s' if len(lists) > 1 else ''} (counts cover this passage only)."]
+        return f"The note passage [{n}] comes from has no bullet or numbered list."
+    in_passage = {item for lst in find_lists(passages[n - 1]) for item in lst["items"]}
+    out = [f"The note passage [{n}] comes from has {len(lists)} list{'s' if len(lists) > 1 else ''}."]
+    shown = 0
     for k, lst in enumerate(lists, 1):
         head = f' after the line "{lst["before"][:80]}"' if lst["before"] else ""
-        out.append(f"List {k}{head}: {len(lst['items'])} items")
-        out += [f"  {j}. {item[:120]}" for j, item in enumerate(lst["items"][:MAX_TOOL_ITEMS], 1)]
-        if len(lst["items"]) > MAX_TOOL_ITEMS:
-            out.append(f"  ... and {len(lst['items']) - MAX_TOOL_ITEMS} more")
+        mark = f" (part of it is in passage [{n}])" if in_passage & set(lst["items"]) else ""
+        out.append(f"List {k}{head}: {len(lst['items'])} items{mark}")
+        room = max(0, MAX_TOOL_ITEMS - shown)
+        out += [f"  {j}. {item[:120]}" for j, item in enumerate(lst["items"][:room], 1)]
+        shown += min(room, len(lst["items"]))
+        if len(lst["items"]) > room:
+            out.append(f"  ... and {len(lst['items']) - room} more")
     return "\n".join(out)
 
 
@@ -349,12 +379,13 @@ def _select_passages(v, chunks, hits, label):
 
 
 def build_context(question, cfg, chunks, hits):
-    """(system prompt, passages, route): asks the router when the variant routes, then assemble_context."""
+    """(system prompt, passages, route, note_id of each passage): asks the router when the variant routes, then
+    assemble_context."""
     label = ""
     if variant(cfg).get("route") and hits:
         label = router.route(client(), cfg["llm_model"], question, _router_state)
-    system, passages, _ = assemble_context(cfg, chunks, hits, label)
-    return system, passages, label
+    system, passages, notes = assemble_context(cfg, chunks, hits, label)
+    return system, passages, label, notes
 
 
 def model_params_b(name):
@@ -393,34 +424,33 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     else:
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
-    system, passages, label = build_context(question, cfg, chunks, hits)
+    system, passages, label, notes = build_context(question, cfg, chunks, hits)
     v = variant(cfg)
     cap = THINK_TOKEN_CAP if think else ANSWER_TOKEN_CAP
-    messages = [{"role": "system", "content": system},
-                {"role": "user", "content": build_prompt(question, passages, v.get("best_last", False))}]
-    # KB:DECISION (§7 v7) a tool variant offers its tools for up to tool_rounds replies; a reply with tool calls gets
-    # their results and is asked again, and the last round offers no tools, so it must answer. Only tool names and
-    # passage numbers are kept (`tools` in the answers file).
-    rounds = v.get("tool_rounds", 0) if v.get("tools") else 0
-    replies, calls = [], []
-    for step in range(rounds + 1):
-        offer = {"tools": [LIST_TOOL]} if step < rounds else {}
-        r = client().chat(
-            model=cfg["llm_model"], messages=messages,
-            # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
-            options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
-            think=think, **offer,
-        )
-        replies.append(r)
-        tool_calls = r["message"].get("tool_calls") or []
-        if not offer or not tool_calls:
-            break
-        messages.append(r["message"])
-        for c in tool_calls:
+    prompt = build_prompt(question, passages, v.get("best_last", False))
+    replies, calls, results = [], [], []
+    if v.get("tools"):
+        # KB:DECISION (§7 v7) the selection call: temperature 0, no thinking, the tool offered; its calls run in code.
+        # Only tool names and passage numbers are kept (`tools` in the answers file).
+        sel = client().chat(model=cfg["llm_model"], tools=[LIST_TOOL], think=False,
+                            messages=[{"role": "system", "content": v["tool_select"]}, {"role": "user", "content": prompt}],
+                            options={"temperature": 0.0, "num_ctx": 8192, "num_predict": 128})
+        replies.append(sel)
+        for c in (sel["message"].get("tool_calls") or [])[:MAX_TOOL_CALLS]:
             name, n = c.function.name, _passage_number((c.function.arguments or {}).get("passage"))
             calls.append(f"{name}:{n}")
-            result = list_items(passages, n) if name == "list_items" else f"There is no tool named {name}."
-            messages.append({"role": "tool", "content": result, "tool_name": name})
+            results.append(list_items(passages, notes, lambda nid: whole_note(cfg, nid, v.get("clean_links", False)), n)
+                           if name == "list_items" else f"There is no tool named {name}.")
+    if results:
+        prompt += "\n\nLIST COUNTS (counted by code)\n\n" + "\n\n".join(results)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    r = client().chat(
+        model=cfg["llm_model"], messages=messages,
+        # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
+        options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
+        think=think,
+    )
+    replies.append(r)
     content = r["message"]["content"]
     text = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip() # remove the thinking text if present
     # KB:PRIVACY thinking quotes the passages: evaluate saves it with the reply in the private data folder; never print it
@@ -434,7 +464,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     problems = check_citations(text, passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")
-    # speed and tokens summed over the rounds; done_reason is the last reply's
+    # speed and tokens summed over the selection call and the answer; done_reason is the answer's
     total = {key: sum(x.get(key) or 0 for x in replies)
              for key in ("eval_duration", "load_duration", "prompt_eval_count", "eval_count")}
     return text, hits, passages, problems, label, {**reply_stats(total, started), "thinking": thinking,
