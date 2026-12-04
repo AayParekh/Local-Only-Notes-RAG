@@ -95,6 +95,26 @@ SYSTEM_LIST_V6 = SYSTEM_LIST.replace(_OPENING, _OPENING + TITLE_RULE, 1)
 TITLE_CHARS = 100   # as chunk.py's header
 VARIANTS["v6"] = {**VARIANTS["v5"], "system": SYSTEM_V6, "list_system": SYSTEM_LIST_V6, "titles": True}
 
+# KB:SPEC (§7 stage 5, variant 5) v7 = v6 plus list_items, a tool in code the model can call: the owner's review found
+# answers that are implied by a list (a count of 20 listed names; "first" = item 1 of a numbered list). Code counts and
+# numbers the items; the model picks the passage. Built on v6 before v6's result: if v6 is not kept, v7 moves onto v5.
+TOOL_RULE = ("You can call the tool list_items with a passage number. It returns the bullet and numbered lists in that "
+             "passage, each with its items numbered in order and counted by code. When the question asks how many, "
+             "which came first or last, or where something sits in a list, call it for the passage that holds the list "
+             "and answer from its result, saying what was counted, like: 20 names listed in [2]. An answer that follows "
+             "from such a count or order counts as found in the passages. Cite and quote as usual.\n")
+SYSTEM_V7 = SYSTEM_V6.replace(TITLE_RULE, TITLE_RULE + TOOL_RULE, 1)
+SYSTEM_LIST_V7 = SYSTEM_LIST_V6.replace(TITLE_RULE, TITLE_RULE + TOOL_RULE, 1)
+LIST_TOOL = {"type": "function", "function": {
+    "name": "list_items",
+    "description": "The bullet and numbered lists in one passage: each list's items, numbered in order, and how many.",
+    "parameters": {"type": "object", "required": ["passage"], "properties": {
+        "passage": {"type": "integer", "description": "the passage number, e.g. 2 for passage [2]"}}}}}
+TOOL_ROUNDS = 2       # rounds of tool calls before the model must answer without tools
+MAX_TOOL_ITEMS = 200  # items shown per list; the count is always the full one
+VARIANTS["v7"] = {**VARIANTS["v6"], "system": SYSTEM_V7, "list_system": SYSTEM_LIST_V7, "tools": ["list_items"],
+                  "tool_rounds": TOOL_ROUNDS, "tool_version": 1}
+
 
 def variant(cfg):
     version = cfg["prompt_version"]
@@ -214,6 +234,55 @@ def clean_links(text):
     return _URL.sub(_site, _LINK.sub(r"\1", _IMAGE.sub("", text)))
 
 
+# A list item: bullet (-, *, +) or number (1. or 1)), optionally a checkbox, then the item text.
+_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$")
+
+
+def find_lists(text):
+    """The markdown lists in a text, in order, as {"before": the last other line above it, "items": [...]}. Items are
+    lines at the first item's indent; deeper ones are sub-items and are not counted. Blank lines do not end a list
+    (notes and joined chunks put them between items); any other line does."""
+    # KB:LIMIT only lists written as lists: names in one comma-separated sentence are not counted, and a passage that
+    # is a chunk may hold only part of a list (the tool says counts cover the passage only).
+    lists, cur, indent, last = [], None, 0, ""
+    for line in text.splitlines():
+        m = _ITEM.match(line)
+        if m:
+            depth = len(m[1].expandtabs(4))
+            if cur is None:
+                cur, indent = {"before": last, "items": []}, depth
+                lists.append(cur)
+            if depth <= indent:
+                cur["items"].append(m[2].strip())
+        elif line.strip():
+            cur, last = None, line.strip()
+    return lists
+
+
+def list_items(passages, n):
+    """The list_items tool's result for passage n (1-based), as text for the model."""
+    if not isinstance(n, int) or not 1 <= n <= len(passages):
+        return f"There is no passage [{n}]; the passages are numbered 1 to {len(passages)}."
+    lists = find_lists(passages[n - 1])
+    if not lists:
+        return f"Passage [{n}] has no bullet or numbered list."
+    out = [f"Passage [{n}] has {len(lists)} list{'s' if len(lists) > 1 else ''} (counts cover this passage only)."]
+    for k, lst in enumerate(lists, 1):
+        head = f' after the line "{lst["before"][:80]}"' if lst["before"] else ""
+        out.append(f"List {k}{head}: {len(lst['items'])} items")
+        out += [f"  {j}. {item[:120]}" for j, item in enumerate(lst["items"][:MAX_TOOL_ITEMS], 1)]
+        if len(lst["items"]) > MAX_TOOL_ITEMS:
+            out.append(f"  ... and {len(lst['items']) - MAX_TOOL_ITEMS} more")
+    return "\n".join(out)
+
+
+def _passage_number(value):
+    try:
+        return int(str(value).strip().strip("[]"))
+    except ValueError:
+        return value
+
+
 def join_chunks(texts):
     """Chunks of one note, in order, as one text. Consecutive chunks share whole trailing units (§5.2 overlap), so the
     longest run of paragraphs that ends one chunk and starts the next is kept once."""
@@ -325,23 +394,39 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
     system, passages, label = build_context(question, cfg, chunks, hits)
+    v = variant(cfg)
     cap = THINK_TOKEN_CAP if think else ANSWER_TOKEN_CAP
-    r = client().chat(
-        model=cfg["llm_model"],
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": build_prompt(question, passages, variant(cfg).get("best_last", False))},
-        ],
-        # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
-        options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
-        think=think,
-    )
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": build_prompt(question, passages, v.get("best_last", False))}]
+    # KB:DECISION (§7 v7) a tool variant offers its tools for up to tool_rounds replies; a reply with tool calls gets
+    # their results and is asked again, and the last round offers no tools, so it must answer. Only tool names and
+    # passage numbers are kept (`tools` in the answers file).
+    rounds = v.get("tool_rounds", 0) if v.get("tools") else 0
+    replies, calls = [], []
+    for step in range(rounds + 1):
+        offer = {"tools": [LIST_TOOL]} if step < rounds else {}
+        r = client().chat(
+            model=cfg["llm_model"], messages=messages,
+            # KB:GOTCHA think=False by default (§5.6): thinking mode ran >5 minutes and spun up the fans. Only enable for a specific experiment.
+            options={"temperature": 0.1, "num_ctx": 8192, "num_predict": cap}, # num_predict = cap on generated tokens. temperature = 0.1 means the model will be more deterministic and less random. num_ctx = 8192 means the model can use up to 8192 tokens of context, which is enough for the passages and the question.
+            think=think, **offer,
+        )
+        replies.append(r)
+        tool_calls = r["message"].get("tool_calls") or []
+        if not offer or not tool_calls:
+            break
+        messages.append(r["message"])
+        for c in tool_calls:
+            name, n = c.function.name, _passage_number((c.function.arguments or {}).get("passage"))
+            calls.append(f"{name}:{n}")
+            result = list_items(passages, n) if name == "list_items" else f"There is no tool named {name}."
+            messages.append({"role": "tool", "content": result, "tool_name": name})
     content = r["message"]["content"]
     text = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip() # remove the thinking text if present
     # KB:PRIVACY thinking quotes the passages: evaluate saves it with the reply in the private data folder; never print it
     # or put it in eval/. It is not part of the reply, so the citation check, judge and review sheet do not see it.
     # Ollama returns it apart from the content; a model that writes <think> tags into the content is covered too.
-    thought = [r["message"].get("thinking") or "", *re.findall(r"<think>(.*?)</think>", content, flags=re.S)]
+    thought = [*(x["message"].get("thinking") or "" for x in replies), *re.findall(r"<think>(.*?)</think>", content, flags=re.S)]
     thinking = "\n\n".join(t.strip() for t in thought if t.strip())
     # KB:GOTCHA lfm3:1.7b with think=False reasons aloud in the reply, untagged, so the line above misses it, and quotes
     # before [n]; its v3 runs 20261202T114313-123447 scored drafts. Run it with `think: true`
@@ -349,7 +434,11 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     problems = check_citations(text, passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")
-    return text, hits, passages, problems, label, {**reply_stats(r, started), "thinking": thinking}
+    # speed and tokens summed over the rounds; done_reason is the last reply's
+    total = {key: sum(x.get(key) or 0 for x in replies)
+             for key in ("eval_duration", "load_duration", "prompt_eval_count", "eval_count")}
+    return text, hits, passages, problems, label, {**reply_stats(total, started), "thinking": thinking,
+                                                    "tool_calls": len(calls), "tools": " ".join(calls)}
 
 
 def main():
@@ -374,7 +463,7 @@ def main():
         print("  -", p)
     # KB:PRIVACY (§2) the answer and titles always print; use --chars 0 to hide passage text before pasting output anywhere.
     print(f"\nPROMPT VERSION: {cfg['prompt_version']}" + (f", routed as {label}" if label else ""))
-    print(f"PASSAGES SENT: {len(passages)}")
+    print(f"PASSAGES SENT: {len(passages)}" + (f"; tool calls: {stats['tools']}" if stats["tools"] else ""))
     print(f"TIME: {stats['wall_s']:.1f} s ({stats['load_s']:.1f} s loading the model); "
           f"{stats['prompt_tokens']} prompt tokens, {stats['reply_tokens']} reply tokens")
     shown = hits

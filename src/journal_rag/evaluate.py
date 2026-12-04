@@ -183,9 +183,9 @@ def run_signature(cfg, args, q_hash):
             "kinds": args.kinds or "all", "split": args.split, "questions_sha": q_hash}
 
 
-STAT_COLS = ["wall_s", "gen_s", "load_s", "prompt_tokens", "reply_tokens"]   # generate.reply_stats, per reply
-ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", *STAT_COLS, "answer",
-               "thinking"]   # KB:PRIVACY answer and thinking are text: these files stay in the private data folder
+STAT_COLS = ["wall_s", "gen_s", "load_s", "prompt_tokens", "reply_tokens", "tool_calls"]   # per reply (answer_question)
+ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", *STAT_COLS, "tools",
+               "answer", "thinking"]   # KB:PRIVACY answer and thinking are text: these files stay in the private data folder
 
 
 def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
@@ -216,7 +216,7 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
               + (f"  routed {label}" if label else "") + ("  (reply cut off at the token cap)" if cut else ""))
         row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
                                  citations_ok=not problems, truncated=cut, route=label,
-                                 **{c: round(stats[c], 3) for c in STAT_COLS}, answer=reply,
+                                 **{c: round(stats[c], 3) for c in STAT_COLS}, tools=stats["tools"], answer=reply,
                                  thinking=stats["thinking"])])[ANSWER_COLS]
         row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
         done.append(r.id)
@@ -392,7 +392,8 @@ def main():
             row.update(answer_s=timed["wall_s"].median(), prompt_tokens=timed["prompt_tokens"].mean(),
                        reply_tokens=timed["reply_tokens"].mean(),
                        reply_tok_s=timed["reply_tokens"].sum() / timed["gen_s"].sum() if timed["gen_s"].sum() else None,
-                       llm_params_b=model_params_b(cfg["llm_model"]))
+                       llm_params_b=model_params_b(cfg["llm_model"]),
+                       tool_share=(timed["tool_calls"] > 0).mean())   # share of replies that called a tool (v7)
             print(f"  speed: {row['answer_s']:.1f} s per reply (median), {row['prompt_tokens']:.0f} prompt and "
                   f"{row['reply_tokens']:.0f} reply tokens (mean), "
                   f"{row['reply_tok_s'] or 0:.1f} reply tokens/s; search {row['search_ms']:.0f} ms (median)")
@@ -403,7 +404,7 @@ def main():
     if args.answers:
         # answers also cover unanswerable questions; route is the router's label (ids and labels only), blank if not routed
         # plus each reply's seconds and token counts (numbers only)
-        per_q = per_q.merge(ans[["id", "correct", "route", "wall_s", "prompt_tokens", "reply_tokens"]]
+        per_q = per_q.merge(ans[["id", "correct", "route", "wall_s", "prompt_tokens", "reply_tokens", "tool_calls"]]
                             .rename(columns={"wall_s": "answer_s"}), on="id", how="outer")
     if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name
         per_q["source"] = per_q["id"].map(q.set_index("id")["source"])
