@@ -83,6 +83,18 @@ VARIANTS["v4"] = {**VARIANTS["v3"], "best_last": True}
 # still see the stored text.
 VARIANTS["v5"] = {**VARIANTS["v4"], "clean_links": True}
 
+# KB:SPEC (§7 stage 5, variant 4) v6 = v5 with each passage headed by its note's title, and the prompts told so. The
+# owner's review: list replies mixed items from the right list with items from another note's list of the same kind;
+# passages were bare text, so the model could not tell the notes apart. The title is the one chunk.py puts in embed_text.
+TITLE_RULE = ('Each passage starts with "Note:" and the title of the note it comes from. Passages with different titles '
+              "come from different notes, which can hold different lists or events of the same kind: use only the notes "
+              "the question is about.\n")
+_OPENING = "Do not use outside knowledge.\n"
+SYSTEM_V6 = SYSTEM_V1.replace(_OPENING, _OPENING + TITLE_RULE, 1)
+SYSTEM_LIST_V6 = SYSTEM_LIST.replace(_OPENING, _OPENING + TITLE_RULE, 1)
+TITLE_CHARS = 100   # as chunk.py's header
+VARIANTS["v6"] = {**VARIANTS["v5"], "system": SYSTEM_V6, "list_system": SYSTEM_LIST_V6, "titles": True}
+
 
 def variant(cfg):
     version = cfg["prompt_version"]
@@ -241,12 +253,17 @@ def assemble_context(cfg, chunks, hits, label):
     """(system prompt, passages, note_id of each passage) for a router label ("" when not routed). Not list: the
     variant's prompt and the ranked chunks. List (routed variants only): the top hit's note (or the window around it)
     as passage [1], then the ranked chunks not already inside it, and the list prompt. The top k_final chunks are
-    always all sent, in or after [1]. A clean_links variant cleans the passages last, after the note window is built.
-    Deterministic, so audit_replies.py rebuilds a saved reply's passages with it."""
+    always all sent, in or after [1]. A clean_links variant cleans the passages after the note window is built; a
+    titles variant then heads each with "Note: <title>". Deterministic, so audit_replies.py rebuilds a saved reply's
+    passages with it."""
     v = variant(cfg)
     system, passages, notes = _select_passages(v, chunks, hits, label)
     if v.get("clean_links"):
         passages = [clean_links(p) for p in passages]
+    if v.get("titles"):
+        titles = dict(zip(chunks["note_id"], chunks["title"]))
+        passages = [f"Note: {str(titles[n])[:TITLE_CHARS]}\n{p}" if str(titles[n]).strip() else p
+                    for n, p in zip(notes, passages)]
     return system, passages, notes
 
 
@@ -366,7 +383,7 @@ def main():
         print(f"[1] note of the top hit, {len(passages[0].split())} words | {row['kind']} | {row['title']}")
         print("    " + " ".join(passages[0].split())[:args.chars])
         clean = clean_links if variant(cfg).get("clean_links") else str
-        shown = [(i, s) for i, s in hits if clean(chunks.at[i, "text"]) in passages[1:]]
+        shown = [(i, s) for i, s in hits if any(p.endswith(clean(chunks.at[i, "text"])) for p in passages[1:])]
     for n, ((i, score), text_) in enumerate(zip(shown, passages[len(passages) - len(shown):]), len(passages) - len(shown) + 1):
         row = chunks.loc[i]
         print(f"[{n}] {score:.3f} | {row['kind']} | chunk #{row['chunk_id'].split('#')[-1]} | {row['title']}")
