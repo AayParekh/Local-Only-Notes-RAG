@@ -1,0 +1,138 @@
+"""Citation check, passage cleanup and context assembly (no model calls)."""
+import pandas as pd
+
+from journal_rag.generate import (
+    assemble_context,
+    build_prompt,
+    check_citations,
+    clean_links,
+    find_lists,
+    join_chunks,
+    note_window,
+    SYSTEM_LIST,
+    SYSTEM_V1,
+)
+
+PASSAGES = ["Squat 100 kg for five reps.", "Bench press 70 kg."]
+
+
+# --- citation check ---------------------------------------------------------------------------------------------
+
+def test_valid_citation_passes():
+    assert check_citations('You squat 100 kg [1] "Squat 100 kg for five reps".', PASSAGES) == []
+
+
+def test_quote_match_ignores_case_whitespace_and_curly_quotes():
+    assert check_citations("Bench is 70 kg [2] “bench   PRESS 70 kg”.", PASSAGES) == []
+
+
+def test_plain_not_found_passes():
+    assert check_citations("NOT FOUND", PASSAGES) == []
+
+
+def test_answer_without_citations_fails():
+    assert check_citations("You squat 100 kg.", PASSAGES) == ["no citations"]
+
+
+def test_citing_a_missing_passage_fails():
+    problems = check_citations('Yes [3] "Squat 100 kg for five reps".', PASSAGES)
+    assert problems == ["cites [3] but only 2 passages exist"]
+
+
+def test_citation_without_quote_fails():
+    assert check_citations("You squat 100 kg [1].", PASSAGES) == ["[1] has no quote right after it"]
+
+
+def test_invented_quote_fails():
+    problems = check_citations('You squat 120 kg [1] "Squat 120 kg for five reps".', PASSAGES)
+    assert problems == ["quote after [1] is not in passage 1"]
+
+
+def test_quote_from_the_wrong_passage_fails():
+    problems = check_citations('Bench is 70 kg [1] "Bench press 70 kg".', PASSAGES)
+    assert problems == ["quote after [1] is not in passage 1"]
+
+
+def test_quotes_under_8_characters_count_as_missing():
+    # KB:LIMIT documented checker behaviour: a one-word list item quoted as itself is "no quote".
+    assert check_citations('A tent [1] "tent".', ["Packed a tent."]) == ["[1] has no quote right after it"]
+
+
+# --- prompt and passage text -------------------------------------------------------------------------------------
+
+def test_best_last_reverses_print_order_but_keeps_numbers():
+    prompt = build_prompt("Q?", ["best", "second", "third"], best_last=True)
+    assert prompt.index("[3] third") < prompt.index("[2] second") < prompt.index("[1] best")
+    assert prompt.endswith("QUESTION: Q?")
+
+
+def test_clean_links():
+    text = ("See ![[photo.png]] and ![alt](img/pic.jpg). Read [the guide](https://ex.com/a_(b)) "
+            "or https://www.example.com/path/page. Keep ![[Another note]].")
+    assert clean_links(text) == ("See  and . Read the guide or example.com. Keep ![[Another note]].")
+
+
+def test_find_lists_counts_top_level_items_only():
+    text = "Packing list\n- tent\n  - poles\n- [x] stove\n\n- map\nThen prose.\n1. first\n2) second"
+    lists = find_lists(text)
+    assert lists == [{"before": "Packing list", "items": ["tent", "stove", "map"]},
+                     {"before": "Then prose.", "items": ["first", "second"]}]
+
+
+def test_join_chunks_keeps_overlap_once():
+    assert join_chunks(["A\n\nB", "B\n\nC", "C\n\nD"]) == "A\n\nB\n\nC\n\nD"
+    assert join_chunks(["A", "B"]) == "A\n\nB"
+
+
+# --- context assembly by route ------------------------------------------------------------------------------------
+
+def long_note():
+    """One note in four chunks of 100 tokens, sharing one paragraph each, plus a chunk from another note."""
+    texts = ["P0\n\nP1", "P1\n\nP2", "P2\n\nP3 see [site](https://ex.com/x)", "P3 see [site](https://ex.com/x)\n\nP4",
+             "Other note."]
+    return pd.DataFrame({
+        "chunk_id": [f"raw/long.md#{i}" for i in range(4)] + ["raw/other.md#0"],
+        "note_id": ["raw/long.md"] * 4 + ["raw/other.md"],
+        "title": ["Long"] * 4 + ["Other"],
+        "text": texts,
+        "n_tokens": [100] * 5,
+    })
+
+
+def test_note_window_grows_around_hit_within_budget():
+    chunks = long_note()
+    text, window = note_window(chunks, 1, 250)
+    assert window == [1, 2]
+    assert text == "P1\n\nP2\n\nP3 see [site](https://ex.com/x)"
+
+
+def test_note_window_whole_note_when_it_fits():
+    _, window = note_window(long_note(), 2, 2000)
+    assert window == [0, 1, 2, 3]
+
+
+def test_list_route_sends_top_note_first_then_other_chunks():
+    chunks = long_note()
+    hits = [(1, 0.9), (4, 0.8), (2, 0.7)]
+    system, passages, notes = assemble_context({"prompt_version": "v5"}, chunks, hits, "list")
+    assert system == SYSTEM_LIST
+    assert passages == ["P0\n\nP1\n\nP2\n\nP3 see site\n\nP4", "Other note."]   # v5 cleans links
+    assert notes == ["raw/long.md", "raw/other.md"]
+
+
+def test_other_routes_get_ranked_chunks_unchanged():
+    chunks = long_note()
+    hits = [(2, 0.9), (4, 0.8)]
+    system, passages, _ = assemble_context({"prompt_version": "v5"}, chunks, hits, "opinion")
+    assert system == SYSTEM_V1
+    assert passages == ["P2\n\nP3 see site", "Other note."]
+
+
+def test_v9_sends_top_note_whole_for_fact_route_only():
+    chunks = long_note()
+    hits = [(2, 0.9), (4, 0.8)]
+    system, passages, _ = assemble_context({"prompt_version": "v9"}, chunks, hits, "fact")
+    assert system == SYSTEM_V1   # whole note, but not the list prompt
+    assert passages[0].startswith("P0") and len(passages) == 2
+    _, opinion, _ = assemble_context({"prompt_version": "v9"}, chunks, hits, "opinion")
+    assert opinion == ["P2\n\nP3 see site", "Other note."]

@@ -29,6 +29,9 @@ build-backend = "uv_build"
 
 # Import sorting mirrors eslint-plugin-simple-import-sort: groups separated by a blank line,
 # `import x` and `from x import` interleaved by module name, names sorted case-insensitively.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.ruff]
 src = ["src"]
 
@@ -42,5 +45,6 @@ known-first-party = ["journal_rag"]
 
 [dependency-groups]
 dev = [
+    "pytest>=9.2.0",
     "ruff>=0.17.1",
 ]

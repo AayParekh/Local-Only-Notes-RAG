@@ -52,6 +52,8 @@ uv run python -m journal_rag.pass_at_k        # 5 judged dev runs of the current
 uv run python -m journal_rag.pass_at_k --split holdout --confirm-holdout   # once, at the very end
 ```
 
+Tests (made-up notes and fake models only; no data folder, Ollama or download needed): `uv run pytest`.
+
 Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DECISION, GOTCHA, PRIVACY, LIMIT, TODO). Import order is enforced with `uv run ruff check --select I --fix src`.
 
 ### Where things live
