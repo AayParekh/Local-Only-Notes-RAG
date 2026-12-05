@@ -95,14 +95,14 @@ SYSTEM_LIST_V6 = SYSTEM_LIST.replace(_OPENING, _OPENING + TITLE_RULE, 1)
 TITLE_CHARS = 100   # as chunk.py's header
 VARIANTS["v6"] = {**VARIANTS["v5"], "system": SYSTEM_V6, "list_system": SYSTEM_LIST_V6, "titles": True}
 
-# KB:SPEC (§7 stage 5, variant 5) v7 = v6 plus list_items, a tool in code: the owner's review found answers implied by a
+# KB:SPEC (§7 stage 5, variant 5) v7 = v5 plus list_items, a tool in code: the owner's review found answers implied by a
 # list (a count of listed names; "first" = item 1 of a numbered list). Code counts and numbers the lists of a passage's
 # whole note (from notes.parquet: a fact-routed question gets chunks, and a list can span two); the model only picks the
-# passage. Built on v6 before v6's result: if v6 is not kept, v7 moves onto v5.
+# passage.
 # KB:GOTCHA (tests 2026-12-04, made-up notes) under the full answer prompt e4b never called the tool, wherever the rule
 # sat (system prompt, its end, the user message), and once copied the rule's example phrase into a quote. Under a short
 # prompt of its own it called it for "how many" and "last" and for nothing else (2 of 2 each, <1 s warm). So v7 asks
-# twice: a selection call with TOOL_SELECT and the tool offered, then the v6 answer with the results after the passages.
+# twice: a selection call with TOOL_SELECT and the tool offered, then the v5 answer with the results after the passages.
 TOOL_SELECT = ("You decide whether a question about a person's notes needs the tool list_items, which counts and numbers "
                "the items of the lists in a passage's note. Call list_items for the passage that holds the list when the "
                "question asks how many, which came first or last, or where something sits in a list. Otherwise reply "
@@ -111,8 +111,9 @@ TOOL_RULE = ('After the passages there may be LIST COUNTS: every bullet and numb
              "comes from, its items numbered in order and counted by code. For a question about how many, which came "
              "first or last, or where something sits in a list, answer from them and say what was counted. Such an "
              "answer counts as found in the passages. Cite and quote the passage as usual.\n")
-SYSTEM_V7 = SYSTEM_V6.replace(TITLE_RULE, TITLE_RULE + TOOL_RULE, 1)
-SYSTEM_LIST_V7 = SYSTEM_LIST_V6.replace(TITLE_RULE, TITLE_RULE + TOOL_RULE, 1)
+# KB:DECISION (§7 stage 5) v6 was not kept (3 runs 55.2%), so v7 sits on v5 before any run: no titles, no TITLE_RULE.
+SYSTEM_V7 = SYSTEM_V1.replace(_OPENING, _OPENING + TOOL_RULE, 1)
+SYSTEM_LIST_V7 = SYSTEM_LIST.replace(_OPENING, _OPENING + TOOL_RULE, 1)
 LIST_TOOL = {"type": "function", "function": {
     "name": "list_items",
     "description": "The bullet and numbered lists in one passage's note: each list's items, numbered in order, and how many.",
@@ -120,7 +121,7 @@ LIST_TOOL = {"type": "function", "function": {
         "passage": {"type": "integer", "description": "the passage number, e.g. 2 for passage [2]"}}}}}
 MAX_TOOL_CALLS = 2    # passages whose notes are listed per question
 MAX_TOOL_ITEMS = 200  # item lines shown per tool result; counts are always the full ones
-VARIANTS["v7"] = {**VARIANTS["v6"], "system": SYSTEM_V7, "list_system": SYSTEM_LIST_V7, "tools": ["list_items"],
+VARIANTS["v7"] = {**VARIANTS["v5"], "system": SYSTEM_V7, "list_system": SYSTEM_LIST_V7, "tools": ["list_items"],
                   "tool_select": TOOL_SELECT, "tool_version": 3}
 
 
