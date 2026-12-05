@@ -415,6 +415,13 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 
 **pass@k and pass^k** (`pass_at_k.py`). Answers run at temperature 0.1 with no seed, so one run is one sample. The script makes judged answer runs of one configuration until there are k (5, fixed before the holdout), reusing any that exist, and reports pass@j (at least one of j runs passes a question) and pass^j (all j do) for j = 1..k, per category, with the unstable questions. pass@1 is the mean judge accuracy. Run it on dev first: it rehearses the holdout command, gives the dev figure to compare the holdout with, and sizes run-to-run noise for later experiments. The v5 run `20261202T213142` counts as a dev repeat, but v5 was locked because that run scored high, so a dev figure that includes it may read slightly high.
 
+**Holdout result (stage 7, 2026-12-04).** Locked config (v5, gemma4:e4b, 150-token chunks, `k_final` 10, rare boost 0.05 / 0.01, think off), commit 991552c, runs `20261204T200813`, `T201352`, `T201913`, `T202450`, `T203036`, 44 questions, judge gemma4:12b.
+  - Runs 50.0, 47.7, 45.5, 47.7, 50.0%: pass@1 48.2% (95% CI 34.5 to 61.8, bootstrap over questions), pass@5 52.3%, pass^5 40.9%. Dev, same config, five runs: 57.1 / 63.3 / 51.1%.
+  - The holdout has no unanswerable questions (dev has 11, passing 81.8%). On answerable questions only, dev pass@1 is about 53.7%, so the like-for-like gap is ~5.5 points, inside the holdout's interval.
+  - Retrieval, not generation, accounts for the gap: recall@5 93.4% (dev 96.8%), but context recall 63.2% (dev 79.7%). 14 of 44 holdout questions do not get every key phrase sent, 12 of them with the right note in the top 5; they pass 14.3%, the other 30 pass 64.0%. By category (pass@1, ctx): fact 33.3 / 55.6%, pick 32.5 / 37.5% (dev 66.7 / 93.3%), list 52.0 / 80.0%, opinion 65.7 / 85.7%, multi-note 25.0 / 50.0%.
+  - Human-written questions pass 41.7% (24), LLM-written 56.0% (20); on dev 56.4% and 58.0%.
+  - Not run: v1 + `rare_boost=0` baseline on holdout, `route_check --split holdout`.
+
 **Thinking text.** From 2026-12-03 an answer run saves each reply's thinking in a `thinking` column of `<data>/answers/<run_id>.csv` (blank when `think` is off). It is for reading only: the judge, citation check and review sheet see the reply alone.
 
 `key_phrases` stay as the deterministic score and drive context recall. Every answerable question needs an `expected_answer` for the judge.
@@ -440,10 +447,10 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 8 | Experiments via `sweep.py` / `compare.py`: redone top-down on the new dev set (§7 stages 0–3b) | in progress |
 | 9 | Reranker | done on the old set (off); re-tested in §7 stage 3 |
 | 9a | Local answer judge (`judge.py`), validated against hand reviews (§7) | done: blind check on the first stage-4 run; e4b vs 9b hand tie-break (stage 4) |
-| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | done: stage 4 (gemma4:e4b, 150, `k_final` 10); stage 5 done: v2 tied (kept v1), v3 list routing, v4 best passage last, v5 link cleanup locked; 5c rare-word boost locked (0.05 / 0.01) |
+| 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | done: stage 4 (gemma4:e4b, 150, `k_final` 10); stage 5 done: v2 tied (kept v1), v3 list routing, v4 best passage last, v5 link cleanup locked; v6 titles and v7 list counts not kept; 5c rare-word boost locked (0.05 / 0.01) |
 | 11 | Tools, phase A | skipped (§5.9); the list path is v3 |
 | 12 | Agent loop, phase B | skipped (§5.9) |
-| 13 | Holdout run, write-up, README with a small synthetic notes set | planned |
+| 13 | Holdout run, write-up, README with a small synthetic notes set | holdout done (48.2% pass@1, §7); write-up and README planned |
 | 14 | MCP server and skill (§5.10): local-only client chosen; tools, converters for Notion and Day One exports, synthetic-set check | planned |
 
 No hour estimates: v1's were guesses and the actual path has changed.
