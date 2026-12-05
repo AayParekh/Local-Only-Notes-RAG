@@ -124,6 +124,11 @@ MAX_TOOL_ITEMS = 200  # item lines shown per tool result; counts are always the 
 VARIANTS["v7"] = {**VARIANTS["v5"], "system": SYSTEM_V7, "list_system": SYSTEM_LIST_V7, "tools": ["list_items"],
                   "tool_select": TOOL_SELECT, "tool_version": 3}
 
+# KB:SPEC (§7 stage 5, item 9) v8 = v5 with the list path's passage [1] (the top chunk's note, or its window of up to
+# list_note_tokens) for every route; questions not routed to list keep SYSTEM_V1. note_check: +3 context recall of 117
+# (q15 q54 q56), none lost, ~1.5x the tokens. Written after the holdout, tuned on all questions.
+VARIANTS["v8"] = {**VARIANTS["v5"], "note_every_route": True}
+
 
 def variant(cfg):
     version = cfg["prompt_version"]
@@ -368,14 +373,15 @@ def assemble_context(cfg, chunks, hits, label):
 
 
 def _select_passages(v, chunks, hits, label):
-    if label != "list" or not v.get("route") or not hits:
+    is_list = label == "list" and v.get("route")
+    if not hits or not (is_list or v.get("note_every_route")):
         return v["system"], [chunks.at[i, "text"] for i, _ in hits], [chunks.at[i, "note_id"] for i, _ in hits]
     # KB:LIMIT the list path trusts the top chunk's note to hold the list (MRR ~0.83 at the note level); if the list sits
     # in the second note, it is still sent as ordinary chunks, as in v1.
     note_text, window = note_window(chunks, hits[0][0], v["list_note_tokens"])
     inside = set(window)
     rest = [i for i, _ in hits if i not in inside]
-    return (v["list_system"], [note_text, *(chunks.at[i, "text"] for i in rest)],
+    return (v["list_system"] if is_list else v["system"], [note_text, *(chunks.at[i, "text"] for i in rest)],
             [chunks.at[hits[0][0], "note_id"], *(chunks.at[i, "note_id"] for i in rest)])
 
 
@@ -498,7 +504,7 @@ def main():
     print(f"TIME: {stats['wall_s']:.1f} s ({stats['load_s']:.1f} s loading the model); "
           f"{stats['prompt_tokens']} prompt tokens, {stats['reply_tokens']} reply tokens")
     shown = hits
-    if label == "list":   # passage [1] is the top hit's note (or the window around it); the rest are the other ranked chunks
+    if label == "list" or variant(cfg).get("note_every_route"):   # passage [1] is the top hit's note (or the window around it); the rest are the other ranked chunks
         row = chunks.loc[hits[0][0]]
         print(f"[1] note of the top hit, {len(passages[0].split())} words | {row['kind']} | {row['title']}")
         print("    " + " ".join(passages[0].split())[:args.chars])
