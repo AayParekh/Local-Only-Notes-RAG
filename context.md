@@ -421,6 +421,7 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
   - Retrieval, not generation, accounts for the gap: recall@5 93.4% (dev 96.8%), but context recall 63.2% (dev 79.7%). 14 of 44 holdout questions do not get every key phrase sent, 12 of them with the right note in the top 5; they pass 14.3%, the other 30 pass 64.0%. By category (pass@1, ctx): fact 33.3 / 55.6%, pick 32.5 / 37.5% (dev 66.7 / 93.3%), list 52.0 / 80.0%, opinion 65.7 / 85.7%, multi-note 25.0 / 50.0%.
   - Human-written questions pass 41.7% (24), LLM-written 56.0% (20); on dev 56.4% and 58.0%.
   - Not run: v1 + `rare_boost=0` baseline on holdout, `route_check --split holdout`.
+  - **Decision (owner, 2026-12-05): the holdout is spent.** 48.2% is the last reported figure. Later changes may be tuned on all 134 questions, holdout included, to make the tool better; their scores are never reported as unseen-question performance.
 
 **Thinking text.** From 2026-12-03 an answer run saves each reply's thinking in a `thinking` column of `<data>/answers/<run_id>.csv` (blank when `think` is off). It is for reading only: the judge, citation check and review sheet see the reply alone.
 
