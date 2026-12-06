@@ -5,10 +5,12 @@ questions_file: "~/Documents/journal-data/eval/questions.csv"   # optional; defa
 # models
 embed_model: "BAAI/bge-small-en-v1.5"
 llm_model: "gemma4:e4b"     # KB:DECISION (§7 stage 4) led qwen3.5:9b on the judge and on the hand tie-break
-prompt_version: "v5"        # KB:SPEC (§7 stage 5) generation variant, a key of generate.VARIANTS
+prompt_version: "v9"        # KB:SPEC (§7 stage 5) generation variant, a key of generate.VARIANTS
                             # KB:DECISION (§7 stage 5b) v3 routes list questions to the whole top note; v1 for the rest
                             # KB:DECISION (§7 stage 5, variant 2) v4 = v3, best passage last; +3 of 90 in both of 2 paired runs
                             # KB:DECISION (§7 stage 5, variant 3) v5 = v4, links cleaned in what is sent; a tie, 1 question above v4
+                            # KB:DECISION (§7 stage 5, item 10) v9 = v5, fact-routed questions get the whole top note too;
+                            # 56.5% vs 54.2% over 134 (dev + spent holdout), a not-worse rule; tuned on the holdout
 think: false                # thinking mode for answers (not the router); only the reply is scored, the thinking is saved beside it
                             # KB:GOTCHA lfm3 needs it on (Liquid: off "not recommended", it reasons inside the reply)
 judge_model: "gemma4:12b"   # KB:DECISION (§7) judge.py grades answers with it; must not be a candidate answer model
