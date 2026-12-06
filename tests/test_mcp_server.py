@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from journal_rag import generate, mcp_server, search
-from journal_rag.vault import Vault
+from journal_rag.vault import FolderSource, Vault
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "notes"
 DIM = 256
@@ -54,7 +54,7 @@ def fake_query(monkeypatch):
 
 
 def make_vault(vault_dir, tmp_path, tok, embed=None, cfg=CFG):
-    return Vault(vault_dir, tmp_path / "index", dict(cfg), embed or CountingEmbed(), tok)
+    return Vault(FolderSource(vault_dir), tmp_path / "index", dict(cfg), embed or CountingEmbed(), tok)
 
 
 # ---- vault ---------------------------------------------------------------------------------------------------
@@ -106,20 +106,20 @@ def test_settings_change_rebuilds(vault_dir, tmp_path, tok):
     assert other.refresh()["changed"] == 11 + 1 and embed.texts == len(other.chunks)
 
 
-def test_note_path_only_resolves_indexed_notes(vault_dir, tmp_path, tok):
+def test_note_text_only_reads_indexed_notes(vault_dir, tmp_path, tok):
     (tmp_path / "secret.md").write_text("outside the vault")
     v = make_vault(vault_dir, tmp_path, tok)
     v.refresh()
-    assert v.note_path("Fitness/Gym log.md") == (vault_dir / "Fitness" / "Gym log.md").resolve()
+    assert v.note_text("Fitness/Gym log.md") == (vault_dir / "Fitness" / "Gym log.md").read_text()
     for bad in ("../secret.md", "/etc/hosts", ".obsidian/README.md", "Daily/Empty.md", "nope.md"):
-        assert v.note_path(bad) is None
+        assert v.note_text(bad) is None
 
 
 # ---- server --------------------------------------------------------------------------------------------------
 
 @pytest.fixture
 def server(vault_dir, tmp_path, tok, fake_query):
-    notes = mcp_server.Notes(vault_dir, tmp_path / "index", dict(CFG), model=object(), embed_docs=fake_embed, tok=tok)
+    notes = mcp_server.Notes(FolderSource(vault_dir), tmp_path / "index", dict(CFG), model=object(), embed_docs=fake_embed, tok=tok)
     return mcp_server.build_server(notes)
 
 

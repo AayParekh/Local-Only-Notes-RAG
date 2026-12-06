@@ -1,12 +1,15 @@
-"""vault.py - a searchable index of one folder of .md notes, kept current by modified time (spec §5.10).
+"""vault.py - a searchable index of one source of notes, updated note by note (spec §5.10).
 
-The MCP server's index. Notes are read, chunked and embedded exactly as the journal pipeline does it (ingest.read_note_file,
-chunk.make_chunker, embed.embed_documents), with two differences: note ids are paths relative to the vault (no "raw/"
-prefix, §10 item 1), and a refresh re-chunks and re-embeds only the notes whose modified time or size changed.
+The MCP server's index. Notes are chunked and embedded exactly as the journal pipeline does it (chunk.make_chunker,
+embed.embed_documents). A source lists its notes with a stamp each; a refresh re-chunks and re-embeds only the notes
+whose stamp changed and drops the ones that are gone. Two sources:
+  FolderSource         a folder of .md files (an Obsidian vault); stamp = modified time and size; ids are paths
+                       relative to the folder (no "raw/" prefix, §10 item 1)
+  dayone.DayOneSource  Day One's own MCP server; stamp = hash of the entry's text; ids are Day One entry ids
 
 Files in the index folder: chunks.parquet (chunk rows, note text included), vectors.npy (one row per chunk) and
-manifest.json (settings, and the stamp of every file seen). manifest.json is written last, so a stopped write is
-caught at the next load and the index is rebuilt.
+manifest.json (settings, source, and the stamp of every note seen). manifest.json is written last, so a stopped
+write is caught at the next load and the index is rebuilt.
 """
 import hashlib
 import json
@@ -21,38 +24,77 @@ from journal_rag import search
 from journal_rag.chunk import make_chunker
 from journal_rag.ingest import find_note_files, read_note_file
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 # KB:SPEC (§5.10) a change to any of these rebuilds the whole index; the rest of the config only affects search/answers.
 INDEX_KEYS = ["embed_model", "chunk_tokens", "overlap_tokens", "header_on"]
 CHUNK_COLS = ["chunk_id", "note_id", "title", "kind", "text", "embed_text", "n_tokens"]
 
 
+class SourceUnavailable(Exception):
+    """The source cannot be listed right now (Day One locked or not running). The index is kept as it is."""
+
+
+def cache_root():
+    # KB:PRIVACY (§2) indexes hold note text (chunks.parquet). They stay on this laptop, owner-only (0700), and outside
+    # the notes folder, so they are never synced with the notes.
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "journal-rag"
+
+
 def default_index_dir(notes_dir):
-    """~/.cache/journal-rag/<vault name>-<hash of its path>: outside the vault, so it is never synced with the notes."""
-    # KB:PRIVACY (§2) the index holds note text (chunks.parquet). It stays on this laptop and is created owner-only (0700).
+    """~/.cache/journal-rag/<folder name>-<hash of its path>."""
     notes_dir = Path(notes_dir).expanduser().resolve()
-    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "journal-rag"
-    return base / f"{notes_dir.name}-{hashlib.sha256(str(notes_dir).encode()).hexdigest()[:10]}"
+    return cache_root() / f"{notes_dir.name}-{hashlib.sha256(str(notes_dir).encode()).hexdigest()[:10]}"
 
 
-class Vault:
-    """chunks (RangeIndex, row i = vecs[i]) and vecs for every readable note under notes_dir.
+class FolderSource:
+    """Every .md file under a folder, skipping dot-folders (.obsidian, .trash) and Attachments."""
 
-    embed_docs(texts) -> float32 array of unit vectors, one row per text. tok is for tests (chunk.make_chunker).
-    Not thread-safe by itself: the server calls it under one lock.
-    """
-
-    def __init__(self, notes_dir, index_dir, cfg, embed_docs, tok=None):
+    def __init__(self, notes_dir):
         self.notes_dir = Path(notes_dir).expanduser().resolve()
         if not self.notes_dir.is_dir():
             raise FileNotFoundError(f"notes folder not found: {self.notes_dir}")
+        self.key = f"folder:{self.notes_dir}"
+        self._paths = {}
+
+    def scan(self):
+        """{note_id: [mtime_ns, size]}."""
+        out, self._paths = {}, {}
+        for p in find_note_files(self.notes_dir, skip_hidden=True):
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            nid = p.relative_to(self.notes_dir).as_posix()
+            out[nid], self._paths[nid] = [st.st_mtime_ns, st.st_size], p
+        return out
+
+    def read(self, note_id):
+        """(note row with title, kind and text, None) or (None, reason)."""
+        return read_note_file(self._paths[note_id], note_id)
+
+    def text(self, note_id):
+        """The note's current text, or None. Resolves only inside the folder."""
+        p = (self.notes_dir / note_id).resolve()
+        if not (p.is_relative_to(self.notes_dir) and p.is_file()):
+            return None
+        return p.read_text(encoding="utf-8")
+
+
+class Vault:
+    """chunks (RangeIndex, row i = vecs[i]) and vecs for every readable note of one source.
+
+    embed_docs(texts) -> float32 array of unit vectors, one row per text. tok is for tests (chunk.make_chunker).
+    """
+
+    def __init__(self, source, index_dir, cfg, embed_docs, tok=None):
+        self.source = source
         self.index_dir = Path(index_dir).expanduser()
         self.cfg, self.embed_docs, self._tok = cfg, embed_docs, tok
-        self._chunk_note = None   # lazy: loading the tokenizer takes a moment and an unchanged vault never needs it
+        self._chunk_note = None   # lazy: loading the tokenizer takes a moment and an unchanged source never needs it
         self.settings = {"version": INDEX_VERSION, **{k: cfg[k] for k in INDEX_KEYS}}
         self.chunks = pd.DataFrame(columns=CHUNK_COLS)
         self.vecs = np.zeros((0, 0), dtype=np.float32)
-        self.stamps = {}    # note_id -> [mtime_ns, size] of every .md file seen, readable or not
+        self.stamps = {}    # note_id -> stamp of every note seen, readable or not
         self.rejects = {}   # note_id -> reason (unreadable or empty)
         self._lock = threading.Lock()
         self._load()
@@ -64,8 +106,8 @@ class Vault:
             return
         try:
             m = json.loads(manifest.read_text())
-            if m.get("settings") != self.settings or m.get("notes_dir") != str(self.notes_dir):
-                return   # other settings or another vault: start empty, the next refresh rebuilds
+            if m.get("settings") != self.settings or m.get("source") != self.source.key:
+                return   # other settings or another source: start empty, the next refresh rebuilds
             chunks = pd.read_parquet(self.index_dir / "chunks.parquet")
             vecs = np.load(self.index_dir / "vectors.npy")
         except (OSError, ValueError):
@@ -84,41 +126,39 @@ class Vault:
             write(tmp)
             os.replace(tmp, self.index_dir / name)
 
-        put("chunks.parquet", lambda p: self.chunks.to_parquet(p, index=False))
         def save_vecs(p):
             with open(p, "wb") as f:   # a file object: np.save adds ".npy" to a path that lacks it
                 np.save(f, self.vecs)
 
+        put("chunks.parquet", lambda p: self.chunks.to_parquet(p, index=False))
         put("vectors.npy", save_vecs)
         put("manifest.json", lambda p: p.write_text(json.dumps(
-            {"settings": self.settings, "notes_dir": str(self.notes_dir), "n_chunks": len(self.chunks),
+            {"settings": self.settings, "source": self.source.key, "n_chunks": len(self.chunks),
              "stamps": self.stamps, "rejects": self.rejects})))
 
     # ---- refresh ----------------------------------------------------------------------------------------------
-    def scan(self):
-        """{note_id: (path, [mtime_ns, size])} for every .md file the index should hold."""
-        out = {}
-        for p in find_note_files(self.notes_dir, skip_hidden=True):
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            out[p.relative_to(self.notes_dir).as_posix()] = (p, [st.st_mtime_ns, st.st_size])
-        return out
-
     def refresh(self):
-        """Bring the index up to date with the folder. Returns counts: notes, chunks, changed, removed, embedded."""
+        """Bring the index up to date with the source. Returns counts: notes, chunks, unreadable, changed, removed,
+        embedded, and `stale` (the reason, or "") when the source could not be listed and the old index was kept."""
         with self._lock:
-            files = self.scan()
-            changed = sorted(n for n, (_, stamp) in files.items() if self.stamps.get(n) != stamp)
-            removed = set(self.stamps) - set(files)
-            counts = {"changed": len(changed), "removed": len(removed), "embedded": 0}
-            if changed or removed:
-                counts["embedded"] = self._update(files, changed, removed)
+            counts = {"changed": 0, "removed": 0, "embedded": 0, "stale": ""}
+            try:
+                stamps = self.source.scan()
+            except SourceUnavailable as e:
+                # KB:DECISION a source that cannot be listed (Day One locked, MCP access off) keeps the old index rather
+                # than emptying it; the tools still answer from it and say it may be out of date.
+                counts["stale"] = str(e)
+                stamps = None
+            if stamps is not None:
+                changed = sorted(n for n, s in stamps.items() if self.stamps.get(n) != s)
+                removed = set(self.stamps) - set(stamps)
+                counts.update(changed=len(changed), removed=len(removed))
+                if changed or removed:
+                    counts["embedded"] = self._update(stamps, changed, removed)
             n_notes = int(self.chunks["note_id"].nunique()) if len(self.chunks) else 0
             return {"notes": n_notes, "chunks": len(self.chunks), "unreadable": len(self.rejects), **counts}
 
-    def _update(self, files, changed, removed):
+    def _update(self, stamps, changed, removed):
         if self._chunk_note is None:
             self._chunk_note = make_chunker(self.cfg, self._tok)
         drop = set(changed) | removed
@@ -126,7 +166,7 @@ class Vault:
         rows = []
         for nid in changed:
             self.rejects.pop(nid, None)
-            note, reason = read_note_file(files[nid][0], nid)
+            note, reason = self.source.read(nid)
             if note is None:
                 self.rejects[nid] = reason
                 continue
@@ -139,9 +179,9 @@ class Vault:
         old_vecs = self.vecs[keep] if len(self.vecs) else np.zeros((0, new_vecs.shape[1]), dtype=np.float32)
         self.chunks = pd.concat([self.chunks[keep], new], ignore_index=True)
         self.vecs = np.vstack([old_vecs, new_vecs]) if len(old_vecs) or len(new_vecs) else self.vecs[:0]
-        # KB:GOTCHA the stamp is the one taken by scan, before the file was read: an edit made during the read gives
-        # a newer stamp, so the next refresh reads the note again.
-        self.stamps = {n: stamp for n, (_, stamp) in files.items()}
+        # KB:GOTCHA a folder's stamp is taken by scan, before the file is read: an edit made during the read gives a
+        # newer stamp, so the next refresh reads the note again.
+        self.stamps = dict(stamps)
         # KB:GOTCHA search caches by id(chunks); a new DataFrame can reuse a freed id, so clear them on every change.
         search._bm25_cache.clear()
         search._rare_cache.clear()
@@ -149,9 +189,8 @@ class Vault:
         return len(new)
 
     # ---- reading ----------------------------------------------------------------------------------------------
-    def note_path(self, note_id):
-        """The file of an indexed note, or None. Only ids in the index resolve, so no path outside the vault is read."""
+    def note_text(self, note_id):
+        """An indexed note's full text, or None. Only ids in the index are looked up, so nothing else is read."""
         if note_id not in self.stamps or note_id in self.rejects:
             return None
-        p = (self.notes_dir / note_id).resolve()
-        return p if p.is_relative_to(self.notes_dir) and p.is_file() else None
+        return self.source.text(note_id)

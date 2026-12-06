@@ -74,6 +74,8 @@ Then add the server to the client's MCP config. Use absolute paths: clients star
 }
 ```
 
+**Day One instead of a folder** (Mac): turn on Day One > Settings > Labs > MCP server, allow the journals to search, and keep the password lock off. Then build with `--dayone` in place of `--notes-dir ...`, and use the same in the client config (`"--dayone"` in `args`). The server reads entries through Day One's own MCP server (`get_entries` only, never its writing tools), fetches them all at most every 30 s (0.4 s for 436 entries) and re-embeds only entries whose text changed. If Day One cannot be read, the saved index answers and results carry a warning. `uv run python -m journal_rag.dayone_probe` checks what Day One returns, printing field names and counts, never entry text.
+
 Tools: `search_notes`, `read_note`, and `ask_notes` (needs Ollama with `llm_model` pulled). **Use a client whose model runs on this computer.** Every tool result holds note text, so a hosted client (Claude, ChatGPT) would send your notes to its provider; that is not supported.
 
 Tests (made-up notes and fake models only; no data folder, Ollama or download needed): `uv run pytest`.
