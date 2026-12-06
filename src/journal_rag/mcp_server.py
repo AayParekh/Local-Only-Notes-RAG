@@ -110,6 +110,9 @@ Tools over the user's own notes or journal entries, stored on this computer.
   IS the answer to "last time" (the last result, or oldest_first, to "first time"): state its date and what the
   entry says. Do not ask the user to choose between dates. Each result lists the words it matched; skip results
   that matched only a word that is not the person or thing asked about.
+  Use it too for questions about WHAT happened at a last or first time, such as "what did I talk about the last
+  time I saw Sam?": call mentions_by_date with just the name, then read_note on the first result's note_id, and
+  answer from that whole entry. Do not use search_notes for these: it ranks by topic, not by date.
 - read_note: the full text of one note or entry, by the note_id that search_notes returned.
 - ask_notes: a short answer written by a separate local model, with [n] citations and a citation check. Slower
   (about 5-20 s). Use it when the user asks you to "ask my notes", or for a quick cited answer.
