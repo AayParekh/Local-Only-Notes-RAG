@@ -14,16 +14,32 @@ HIGHLIGHT_TAG = re.compile(r"#readinghighlights\b", re.IGNORECASE)
 def get_kind(text: str) -> str:
     return "quotes" if HIGHLIGHT_TAG.search(text) else "personal"
 
-# Find every file ending in '.md' in the raw_dir, recursively, except for any that are in a directory in SKIP_DIRS. 
+# Find every file ending in '.md' in the raw_dir, recursively, except for any that are in a directory in SKIP_DIRS.
 # Return a list of Path objects, sorted by relative path.
-def find_note_files(raw_dir: Path):
+# KB:DECISION (§5.10) skip_hidden (the MCP server's vaults) also skips dot-folders and dot-files such as .obsidian and
+# .trash; the journal's ingest keeps it off, so its note set and ids stay what the eval was scored on.
+def find_note_files(raw_dir: Path, skip_hidden=False):
     files = []
     for p in sorted(raw_dir.rglob("*.md")):
         rel = p.relative_to(raw_dir) # strips the long prefix, so /Users/.../raw/Attachments/x.md becomes Attachments/x.md.
         if any(part in SKIP_DIRS for part in rel.parts[:-1]):
             continue
+        if skip_hidden and any(part.startswith(".") for part in rel.parts):
+            continue
         files.append(p)
     return files
+
+
+def read_note_file(p: Path, note_id: str):
+    """(note row, None) for a readable non-empty note, else (None, reason). The row has no `words` column."""
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as e:
+        return None, type(e).__name__
+    if not text.strip():
+        return None, "empty"
+    return {"note_id": note_id, "title": get_title(text, p.stem), "text": text, "source": str(p),
+            "kind": get_kind(text)}, None
 
 # Look at the first non-empty line of text. If it starts with "# ", return the rest of that line as the title. 
 # Otherwise, return the fallback (usually the filename stem).
@@ -50,22 +66,14 @@ def main():
     # Each note becomes a dictionary. 
     rows, rejects = [], []
     for p in find_note_files(raw_dir):
-        note_id = p.relative_to(cfg["data_root"]).as_posix()  # KB:GOTCHA relative to data_root, not raw_dir, so ids start with "raw/"; see config.py
-        try:
-            text = p.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError) as e:
-            rejects.append({"note_id": note_id, "reason": type(e).__name__})
-            continue
-        if not text.strip():
-            rejects.append({"note_id": note_id, "reason": "empty"})
-            continue
-        rows.append({
-            "note_id": note_id,
-            "title": get_title(text, p.stem), # filename without .md
-            "text": text,
-            "source": str(p),
-            "kind": get_kind(text)
-        })
+        # KB:GOTCHA relative to data_root, not raw_dir, so ids start with "raw/"; see config.py. The MCP server's
+        # ids are relative to the vault instead (§10 item 1, settled 2026-12-06: the journal keeps its prefix).
+        note_id = p.relative_to(cfg["data_root"]).as_posix()
+        row, reason = read_note_file(p, note_id)
+        if row is None:
+            rejects.append({"note_id": note_id, "reason": reason})
+        else:
+            rows.append(row)
 
     df = pd.DataFrame(rows) # Turn the list of dictionaries into a DataFrame. Each dictionary becomes a row, and the keys become column names.
     assert df["note_id"].is_unique, "duplicate note_id" # Ensure all note IDs are unique

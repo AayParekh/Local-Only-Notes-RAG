@@ -455,7 +455,8 @@ def reply_stats(r, started):
 
 # Answer the question using the passages, and check that the citations are valid. Returns the answer text, the hits
 # (index and score), the passages sent, a list of problems with the citations, the router's label ("" if not routed),
-# and the reply's stats: speed and token counts (reply_stats) plus `thinking`, the thinking text ("" when think is off).
+# and the reply's stats: speed and token counts (reply_stats) plus `thinking`, the thinking text ("" when think is off),
+# and `notes`, the note_id of each passage sent (the MCP server maps citation numbers to notes with it).
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
                     k=None, chunk_ids=None, gold_ids=None):
     check_local(cfg["llm_model"])
@@ -528,7 +529,7 @@ def _answer(question, cfg, think, started, v, system, passages, notes, label, hi
              for key in ("eval_duration", "load_duration", "prompt_eval_count", "eval_count")}
     return text, hits, passages, problems, label, {**reply_stats(total, started), "thinking": thinking,
                                                     "tool_calls": len(calls), "tools": " ".join(calls),
-                                                    "gold_cut": gold_cut}
+                                                    "gold_cut": gold_cut, "notes": notes}
 
 
 def main():

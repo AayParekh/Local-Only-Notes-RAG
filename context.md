@@ -185,14 +185,16 @@ Skipped by the owner (2026-12-02): neither the tools nor the agent loop will be 
 - **Phase B, agent loop:** Ollama tool calling lets the model choose tools and search again. Built as a knob (`agent_on`) scored by the same harness; cap steps (e.g. 4); log tool names and arguments only; fall back to the fixed pipeline on a bad tool call or a loop. Add a few dev questions that need tools. Small models can be unreliable at tool calling and runs will vary more, so with ~20 questions only a large difference means anything. Keep it only if it helps `list` or `pick` without hurting the rest.
 - **Router** (choose search method or index by question type with an LLM): optional, and only if per-category results show clearly different winners. Otherwise skip it.
 
-**5.10 MCP server and skill** (`mcp_server.py`) **[planned, last; replaces the local web page]**
+**5.10 MCP server and skill** (`mcp_server.py`, `vault.py`) **[code written 2026-12-06; run on the synthetic vault only; replaces the local web page]**
 - **Use case:** someone who keeps notes in Obsidian, Notion or Day One installs this and calls it from an MCP client to search their own notes. Packaged as an MCP server plus a skill (a short instruction file saying when to call the tools and how to read the results).
-- **Tools (draft):** `search_notes(query, k)` returns ranked passages with note id, title, `kind` and score. `ask_notes(question)` returns the answer with its citations and citation-check status, from the same `answer_question` as the CLI, including the v3 router. The §5.9 tools are not built (skipped); a `read_note` or `grep` tool would be new work here. No tool writes to the notes.
-- **Transport:** stdio, a local process the client starts. No network listener, no external scripts, fonts or analytics. Load the models once at startup. Do not store questions by default. Logs keep ids, counts and scores only (§2).
+- **Tools (built):** `search_notes(query, k)` returns ranked passages (links cleaned, as the answer model gets them) with note id, title and score; `read_note(note_id)` returns one whole note (indexed ids only, 40,000 characters at most); `ask_notes(question)` returns the answer, the citation-check status and the note behind each passage number. The skill is the server's `instructions` text, which MCP clients pass to their model.
+- **Transport:** stdio, a local process the client starts. No network listener, no external scripts, fonts or analytics. Load the models once, on the first tool call (nothing may print to stdout before the server takes it over). Do not store questions by default. Logs keep ids, counts and scores only (§2).
 - **Privacy, decided (2026-12-02): local-only client.** The server is meant for an MCP client whose model also runs on the user's machine, so no note text leaves it. A hosted client (Claude, ChatGPT) would receive every passage or answer a tool returns, which breaks §1's constraint, so the skill and README say it is not supported and the server does not try to detect it. The tools may return passages freely (the local client reads them), but logs still keep ids, counts and scores only (§2). Consequence for the eval: the client's own model now writes some answers, so `ask_notes` (e4b with the v3 router) stays the measured path and `search_notes` is judged on context recall only. Open: which local client to test against (one that speaks MCP over stdio and runs an Ollama model).
 - **Sources:** the pipeline reads a folder of `.md` files. Obsidian vaults already are one. Notion's markdown export and Day One's export (JSON or markdown) need a small converter into that folder, and each has its own title and date conventions and attachment folders (§1, §10 item 4). Config: a `notes_dir` path and nothing else per user; the models and index stay local.
 - **Evaluation:** the retrieval and answer locks of §7 were made on one person's journal. Before anyone else's notes are searched, run the same harness on a second, synthetic set, and treat the locks as defaults, not guarantees. Report latency (cold start, then per call) and memory beside quality (§9).
-- **Open:** how the index updates when notes change (rebuild on demand, or by modified time), and whether the server runs one vault or several.
+- **Index, decided (2026-12-06):** one vault per server process (a client can start several). Every tool call first compares each file's modified time and size with the saved index and re-chunks and re-embeds only the notes that changed; removed notes are dropped. A change to the embedder or chunk settings rebuilds it all. The index lives outside the vault (`~/.cache/journal-rag/<vault>-<hash>`, owner-only) so it is never synced with the notes; `--build` makes the first one ahead of time. Note ids are paths relative to the vault (§10 item 1). Dot-folders (`.obsidian`, `.trash`) and `Attachments` are skipped.
+- **Synthetic vault** (`examples/notes`, 12 made-up notes, one of them empty, 2026-12-06): over real stdio, the embedder loads in 0.6 s, the first index takes 1.7 s, search 1.3 s on the first call. `ask_notes` takes 26 s on the first call (e4b loading) and 5 s after. The harness check of the locks on a synthetic question set is still to do.
+- **Open:** which local client (LM Studio, oterm or another) to test against; converters for Notion and Day One exports.
 
 ## 7. Experiment protocol
 
@@ -477,7 +479,7 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 11 | Tools, phase A | skipped (§5.9); the list path is v3 |
 | 12 | Agent loop, phase B | skipped (§5.9) |
 | 13 | Holdout run, write-up, README with a small synthetic notes set | holdout done (48.2% pass@1, §7); write-up and README planned |
-| 14 | MCP server and skill (§5.10): local-only client chosen; tools, converters for Notion and Day One exports, synthetic-set check | planned |
+| 14 | MCP server and skill (§5.10): local-only client chosen; tools, converters for Notion and Day One exports, synthetic-set check | in progress: server, vault index and tests built and run on `examples/notes` over stdio; local client, converters and synthetic-set eval to do |
 
 No hour estimates: v1's were guesses and the actual path has changed.
 
@@ -497,7 +499,7 @@ No hour estimates: v1's were guesses and the actual path has changed.
 
 ## 10. Open items
 
-1. **`note_id` has a `raw/` prefix** (e.g. `raw/<name>.md`), which suggests `raw_dir` is one level above where the code was meant to point. Harmless, but decide before writing more questions: if you change it, re-run ingest and chunk and fix the IDs already in `questions.csv`.
+1. **`note_id` has a `raw/` prefix** (e.g. `raw/<name>.md`), which suggests `raw_dir` is one level above where the code was meant to point. **Settled (2026-12-06):** the journal keeps the prefix (changing it would reset every comparison against past runs); the MCP server's ids are relative to the vault, with no prefix.
 2. **Housekeeping.** Delete or rename `zz_search.py` (and `diagnose.py`); save `evaluate.py` into `src/journal_rag/`; add the question-file hash to the log; optionally rename the package.
 3. **Quote handling.** Decide whether to add a marker on your own commentary inside `#readingHighlights` notes.
 4. **Attachments.** Decide later whether PDFs and Word files are worth indexing.

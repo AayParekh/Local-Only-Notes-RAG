@@ -53,6 +53,29 @@ uv run python -m journal_rag.pass_at_k --split holdout --confirm-holdout   # onc
 uv run python -m journal_rag.pass_at_k --set gold_context=true --k 3   # gold notes instead of retrieval (answerable only)
 ```
 
+Search a notes folder from a local MCP client (spec §5.10). Any folder of `.md` files works, such as an Obsidian vault; `examples/notes` is a made-up one to try it on:
+
+```
+uv run python -m journal_rag.mcp_server --notes-dir examples/notes --build   # first index; later calls update it
+```
+
+Then add the server to the client's MCP config. Use absolute paths: clients start the server with a minimal `PATH`, so a bare `uv` is not found.
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "/Users/<you>/.local/bin/uv",
+      "args": ["--directory", "/path/to/journal-rag", "run", "python", "-m", "journal_rag.mcp_server",
+               "--notes-dir", "/path/to/your/vault"],
+      "env": {"HF_HUB_OFFLINE": "1"}
+    }
+  }
+}
+```
+
+Tools: `search_notes`, `read_note`, and `ask_notes` (needs Ollama with `llm_model` pulled). **Use a client whose model runs on this computer.** Every tool result holds note text, so a hosted client (Claude, ChatGPT) would send your notes to its provider; that is not supported.
+
 Tests (made-up notes and fake models only; no data folder, Ollama or download needed): `uv run pytest`.
 
 Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DECISION, GOTCHA, PRIVACY, LIMIT, TODO). Import order is enforced with `uv run ruff check --select I --fix src`.
@@ -84,6 +107,7 @@ Style notes: `grep -rn "KB:" src` lists the inline knowledge comments (SPEC, DEC
 | `judge.py` | a local model grades replies against your reference answers (y / p / n) |
 | `pass_at_k.py` | pass@k and pass^k over repeated answer runs of one configuration |
 | `textnorm.py` | text matching rules shared by the scorer and the validator |
+| `mcp_server.py`, `vault.py` | MCP server over a notes folder; its index, updated by modified time |
 | `topics.py`, `tag.py` | side project (spec §12): BERTopic topics, then a local model suggests tags per note from your vocabulary |
 
 ## Timeline

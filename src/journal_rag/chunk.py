@@ -78,6 +78,38 @@ def pack(units, budget, overlap, n_tokens):
     return chunks
 
 
+def make_chunker(cfg, tok=None):
+    """chunk_note(note_id, title, kind, text) -> chunk rows, with cfg's chunk settings. Shared by main and the MCP
+    server, so a vault is chunked exactly as the journal was. `tok` is for tests; by default CHUNK_TOKENIZER."""
+    tok = tok or AutoTokenizer.from_pretrained(CHUNK_TOKENIZER)
+    # KB:SPEC (§5.2, §9) token counts use CHUNK_TOKENIZER (the BERT vocabulary of bge and MiniLM) for every embedder; the
+    # assert below keeps chunks within the embedder's limit, and embed.py re-checks in the embedder's own tokens.
+    max_len = min(getattr(tok, "model_max_length", DEFAULT_MAX_TOKENS),
+                  MODEL_MAX_TOKENS.get(cfg["embed_model"], DEFAULT_MAX_TOKENS))
+    tok.model_max_length = 10**9  # silence the "too long" warning
+
+    def n_tokens(text):
+        return len(tok(text, add_special_tokens=False)["input_ids"])
+
+    def chunk_note(note_id, title, kind, text):
+        # KB:SPEC (§3) the title goes into embed_text only (capped at 100 chars); `text` stays raw because it is what the LLM sees.
+        header = (title[:100] + "\n") if cfg["header_on"] else ""
+        budget = cfg["chunk_tokens"] - n_tokens(header)
+        units = split_to_units(text, budget, n_tokens, tok)
+        rows = []
+        for i, parts in enumerate(pack(units, budget, cfg["overlap_tokens"], n_tokens)):
+            body = "\n\n".join(parts)
+            embed_text = header + body
+            n = len(tok(embed_text)["input_ids"])  # KB:GOTCHA counts [CLS]/[SEP] too, so n_tokens can exceed chunk_tokens by 2 (max 402 at 400)
+            assert n <= max_len, f"chunk too long ({n} tokens): {note_id}"
+            rows.append({"chunk_id": f"{note_id}#{i}", "note_id": note_id, "title": title, "kind": kind,
+                         "text": body, "embed_text": embed_text, "n_tokens": n})
+        return rows
+
+    chunk_note.max_len = max_len
+    return chunk_note
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
@@ -85,40 +117,15 @@ def main():
     args = ap.parse_args()
     cfg = load_config()
     apply_overrides(cfg, args.set)
-    tok = AutoTokenizer.from_pretrained(CHUNK_TOKENIZER)
-    # KB:SPEC (§5.2, §9) token counts use CHUNK_TOKENIZER (the BERT vocabulary of bge and MiniLM) for every embedder; the
-    # assert below keeps chunks within the embedder's limit, and embed.py re-checks in the embedder's own tokens.
-    max_len = min(tok.model_max_length, MODEL_MAX_TOKENS.get(cfg["embed_model"], DEFAULT_MAX_TOKENS))
-    tok.model_max_length = 10**9  # silence the "too long" warning
+    chunk_note = make_chunker(cfg)
+    max_len = chunk_note.max_len
 
-    def n_tokens(text):
-        return len(tok(text, add_special_tokens=False)["input_ids"])
-
-    notes = pd.read_parquet(cfg["processed_dir"] / "notes.parquet") 
+    notes = pd.read_parquet(cfg["processed_dir"] / "notes.parquet")
     # Load the notes DataFrame that was created by ingest.py. Each row is a note, with columns for note_id, title, text, source, kind, and words.
-    
+
     rows = []
     for r in notes.itertuples():
-        # KB:SPEC (§3) the title goes into embed_text only (capped at 100 chars); `text` stays raw because it is what the LLM sees.
-        header = (r.title[:100] + "\n") if cfg["header_on"] else ""
-        budget = cfg["chunk_tokens"] - n_tokens(header)
-        units = split_to_units(r.text, budget, n_tokens, tok)
-        for i, parts in enumerate(pack(units, budget, cfg["overlap_tokens"], n_tokens)):
-            text = "\n\n".join(parts)
-            embed_text = header + text
-            n = len(tok(embed_text)["input_ids"])  # KB:GOTCHA counts [CLS]/[SEP] too, so n_tokens can exceed chunk_tokens by 2 (max 402 at 400)
-            assert n <= max_len, f"chunk too long ({n} tokens): {r.note_id}"
-            rows.append({
-                "chunk_id": f"{r.note_id}#{i}",
-                "note_id": r.note_id,
-                "title": r.title,
-                "kind": r.kind,
-                "text": text,
-                "embed_text": embed_text,
-                "n_tokens": n,
-            })
-    # Builds each note's header from its title, subtracts the header's token count from the budget, then splits, packs, and 
-    # assembles the rows into chunks. 
+        rows.extend(chunk_note(r.note_id, r.title, r.kind, r.text))
 
     df = pd.DataFrame(rows)
     path = chunks_path(cfg)
