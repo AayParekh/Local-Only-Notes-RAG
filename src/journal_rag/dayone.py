@@ -37,26 +37,31 @@ MOMENT = re.compile(r"!\[[^\]]*\]\(dayone-moment:[^)]*\)[ \t]*\n?")
 logging.getLogger("mcp.client.stdio").setLevel(logging.CRITICAL)
 
 
-def entry_title(entry):
-    """The entry's local date, plus its first-line heading if it has one: "2026-11-12" or "2026-11-12 · Trip"."""
-    day = ""
+def entry_day(entry):
+    """The entry's date in its own time zone ("2026-11-12"), UTC if the zone is unknown, "" if it has none."""
     try:
         when = datetime.fromisoformat(str(entry.get("date", "")).replace("Z", "+00:00"))
-        day = when.date().isoformat()   # UTC, unless the time zone below is known
-        if entry.get("timeZone"):
-            day = when.astimezone(ZoneInfo(entry["timeZone"])).date().isoformat()
-    except (ValueError, KeyError):   # ZoneInfoNotFoundError is a KeyError
-        pass
+    except ValueError:
+        return ""
+    try:
+        return when.astimezone(ZoneInfo(entry["timeZone"])).date().isoformat()
+    except (KeyError, TypeError, ValueError):   # no zone, or ZoneInfoNotFoundError (a KeyError)
+        return when.date().isoformat()
+
+
+def entry_title(entry):
+    """The entry's local date, plus its first-line heading if it has one: "2026-11-12" or "2026-11-12 · Trip"."""
     heading = get_title(entry.get("body") or "", "")
-    return " · ".join(x for x in (day, heading) if x) or "Day One entry"
+    return " · ".join(x for x in (entry_day(entry), heading) if x) or "Day One entry"
 
 
 def entry_note(entry):
-    """(note row, None) or (None, reason), like ingest.read_note_file."""
+    """(note row, None) or (None, reason), like ingest.read_note_file, plus the entry's local `date`."""
     text = MOMENT.sub("", entry.get("body") or "")
     if not text.strip():
         return None, "empty"
-    return {"note_id": str(entry["id"]), "title": entry_title(entry), "text": text, "kind": get_kind(text)}, None
+    return {"note_id": str(entry["id"]), "title": entry_title(entry), "text": text, "kind": get_kind(text),
+            "date": entry_day(entry)}, None
 
 
 class DayOneSource:

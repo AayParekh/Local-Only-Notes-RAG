@@ -123,3 +123,24 @@ def test_server_over_day_one(entries_file, tmp_path, tok, monkeypatch):
 def test_never_calls_writing_tools():
     src = Path(dayone.__file__).read_text()
     assert "create_entry" not in src.split('"""', 2)[2] and "update_entry" not in src.split('"""', 2)[2]
+
+
+def test_mentions_by_date_over_day_one(entries_file, tmp_path, tok, monkeypatch):
+    monkeypatch.setattr(search, "embed_query", lambda model, q, name: fake_embed([q])[0])
+    notes = mcp_server.Notes(source(entries_file), tmp_path / "index", dict(CFG), model=object(),
+                             embed_docs=fake_embed, tok=tok)
+    server = mcp_server.build_server(notes)
+    piranesi = [e for e in make_entries() if "Piranesi" in e["body"]]   # newest first
+    newest, oldest = (dayone.entry_day(piranesi[0]), dayone.entry_day(piranesi[-1]))
+
+    async def go(args):
+        async with Client(server) as c:
+            return (await c.call_tool("mentions_by_date", args)).structured_content
+    last = asyncio.run(go({"words": "When was the last time I read Piranesi?", "k": 3}))
+    assert last["total"] == len(piranesi) and last["results"][0]["date"] == newest
+    dates = [x["date"] for x in last["results"]]
+    assert dates == sorted(dates, reverse=True)
+    first = asyncio.run(go({"words": "Piranesi", "oldest_first": True, "k": 1}))
+    assert first["results"][0]["date"] == oldest
+    none = asyncio.run(go({"words": "zebra"}))
+    assert none["match"] == "similar meaning"

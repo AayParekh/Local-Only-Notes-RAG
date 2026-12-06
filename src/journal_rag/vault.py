@@ -11,10 +11,12 @@ Files in the index folder: chunks.parquet (chunk rows, note text included), vect
 manifest.json (settings, source, and the stamp of every note seen). manifest.json is written last, so a stopped
 write is caught at the next load and the index is rebuilt.
 """
+from datetime import date
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 
 import numpy as np
@@ -23,10 +25,24 @@ import pandas as pd
 from journal_rag import search
 from journal_rag.ingest import find_note_files, read_note_file
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3   # 3: chunks carry the note's date
 # KB:SPEC (§5.10) a change to any of these rebuilds the whole index; the rest of the config only affects search/answers.
 INDEX_KEYS = ["embed_model", "chunk_tokens", "overlap_tokens", "header_on"]
-CHUNK_COLS = ["chunk_id", "note_id", "title", "kind", "text", "embed_text", "n_tokens"]
+CHUNK_COLS = ["chunk_id", "note_id", "title", "kind", "text", "embed_text", "n_tokens", "date"]
+# KB:SPEC (§5.10) a folder note's date is the first YYYY-MM-DD in its path or title (daily notes), else "" (undated).
+# KB:LIMIT the file's modified time is not used: an edit would move an old note to today.
+DATE_IN_NAME = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+
+
+def date_from_name(*names):
+    """The first valid YYYY-MM-DD found in the given strings, else ""."""
+    for name in names:
+        for y, m, d in DATE_IN_NAME.findall(name or ""):
+            try:
+                return date(int(y), int(m), int(d)).isoformat()
+            except ValueError:
+                continue
+    return ""
 
 
 class SourceUnavailable(Exception):
@@ -69,7 +85,10 @@ class FolderSource:
 
     def read(self, note_id):
         """(note row with title, kind and text, None) or (None, reason)."""
-        return read_note_file(self._paths[note_id], note_id)
+        note, reason = read_note_file(self._paths[note_id], note_id)
+        if note is not None:
+            note["date"] = date_from_name(note_id, note["title"])
+        return note, reason
 
     def text(self, note_id):
         """The note's current text, or None. Resolves only inside the folder."""
@@ -171,7 +190,8 @@ class Vault:
             if note is None:
                 self.rejects[nid] = reason
                 continue
-            rows.extend(self._chunk_note(nid, note["title"], note["kind"], note["text"]))
+            rows.extend({**r, "date": note.get("date", "")}
+                        for r in self._chunk_note(nid, note["title"], note["kind"], note["text"]))
         for nid in removed:
             self.rejects.pop(nid, None)
         new = pd.DataFrame(rows, columns=CHUNK_COLS)

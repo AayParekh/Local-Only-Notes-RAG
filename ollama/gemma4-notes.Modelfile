@@ -1,0 +1,8 @@
+# Chat defaults for the MCP server's client (oterm): the locked answer model with the eval's settings.
+#   ollama create gemma4-notes -f ollama/gemma4-notes.Modelfile
+# oterm pre-fills a new chat's temperature from here and has no context field, so num_ctx must be set here.
+# The server's ask_notes uses the same name (--answer-model gemma4-notes), so Ollama loads one copy; generate.py
+# sends temperature and num_ctx itself, so its answers match the locked gemma4:e4b exactly.
+FROM gemma4:e4b
+PARAMETER temperature 0.1
+PARAMETER num_ctx 8192

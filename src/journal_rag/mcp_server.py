@@ -39,6 +39,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_K = 30
 MAX_NOTE_CHARS = 40_000   # ~10k tokens: more than a small local model's context holds alongside the chat
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
+# Words a "when" question wraps around what it asks about; mentions_by_date ignores them if the client passes them.
+STOP_WORDS = """a an the and or of to in on at for with about from by i me my mine we us our you he she they them his
+her their it its is am are was were be been do does did have has had when what where who which how often ever last
+first time times recent recently saw see seen met meet went go talked spoke mention mentioned""".split()
 
 
 # KB:GOTCHA mcp>=2 sends structured output (and an output schema) only for typed returns such as TypedDict; a bare
@@ -47,8 +51,24 @@ class Passage(TypedDict):
     rank: int
     note_id: str
     title: str
+    date: str      # YYYY-MM-DD, or "" for an undated note
     score: float
     text: str
+
+
+class Mention(TypedDict):
+    note_id: str
+    title: str
+    date: str
+    matched: list[str]   # which of the given words the note contains
+    text: str            # the passage of the note that holds the most of the words
+
+
+class Mentions(TypedDict):
+    match: str     # "words" (notes containing any of them), or "similar meaning" (no note contains any)
+    total: int     # notes matched, of which `results` are the first k by date
+    results: list[Mention]
+    warning: str
 
 
 class SearchResult(TypedDict):
@@ -84,6 +104,12 @@ Tools over the user's own notes or journal entries, stored on this computer.
 - search_notes: start here for any question about the notes. It returns ranked passages; answer from them and name
   the notes (title) you used. Journal entry titles start with the entry's date. Passages are short; if one is cut
   off, or the question asks for a whole list or everything about one topic, call read_note on its note_id.
+- mentions_by_date: for questions about WHEN, such as "when did I last see Sam?", "the first time I went
+  climbing", "how often did I mention running?". Pass only the name, place or keyword ("Sam", "climbing"), not
+  the question. Results are sorted by date, newest first (oldest first with oldest_first=true). The first result
+  IS the answer to "last time" (the last result, or oldest_first, to "first time"): state its date and what the
+  entry says. Do not ask the user to choose between dates. Each result lists the words it matched; skip results
+  that matched only a word that is not the person or thing asked about.
 - read_note: the full text of one note or entry, by the note_id that search_notes returned.
 - ask_notes: a short answer written by a separate local model, with [n] citations and a citation check. Slower
   (about 5-20 s). Use it when the user asks you to "ask my notes", or for a quick cited answer.
@@ -104,6 +130,7 @@ class Notes:
         self.cfg, self._model, self._embed_override = cfg, model, embed_docs
         self.lock = threading.Lock()   # tools run in worker threads; one call at a time (one answer model anyway)
         self.vault = Vault(source, index_dir, cfg, self._embed_docs, tok)
+        self._tokens = None   # mentions_by_date's word sets; reset whenever the index changes
 
     def model(self):
         if self._model is None:
@@ -125,6 +152,7 @@ class Notes:
         t0 = time.perf_counter()
         stats = self.vault.refresh()
         if stats["changed"] or stats["removed"]:
+            self._tokens = None
             log(f"index updated in {time.perf_counter() - t0:.1f} s: {stats['changed']} notes changed, "
                 f"{stats['removed']} removed, {stats['embedded']} chunks embedded; "
                 f"{stats['notes']} notes, {stats['chunks']} chunks")
@@ -134,6 +162,46 @@ class Notes:
             raise ToolError("no notes indexed" + (f": {stats['stale']}" if stats["stale"] else
                                                   ": the source has no readable notes"))
         return stats
+
+    def _token_sets(self):
+        """Stemmed word set of each chunk (title included), built once per index version."""
+        if self._tokens is None:
+            from journal_rag.search import tokenize
+            self._tokens = [set(tokenize(t, True)) for t in self.vault.chunks["embed_text"]]
+        return self._tokens
+
+    def mentions(self, words, oldest_first, k):
+        """(match kind, notes matched, [(chunk index, matched words)] for the first k notes by date)."""
+        # KB:DECISION (§5.10) a note matches if it holds ANY of the words, not all: "Sam Lee" must find the newest
+        # entry even if it only says "Sam". Each result lists its matched words so the client can judge.
+        # KB:LIMIT exact words after stemming: "Samantha" does not match "Sam"; a misspelling does not match.
+        from journal_rag.search import search, tokenize
+        stop = {s for w in STOP_WORDS for s in tokenize(w, True)}
+        given = {}   # stem -> the word as given
+        for w in tokenize(words, False):
+            stem = tokenize(w, True)[0]
+            if stem not in stop:
+                given.setdefault(stem, w)
+        if not given:
+            raise ToolError("give a name, place or keyword, e.g. 'Sam' or 'climbing'")
+        c = self.vault.chunks
+        best, found = {}, {}   # note_id -> (words matched in its best chunk, chunk index); -> all words matched
+        for i, toks in enumerate(self._token_sets()):
+            hit = toks.intersection(given)
+            if hit:
+                nid = c.at[i, "note_id"]
+                found.setdefault(nid, set()).update(hit)
+                if nid not in best or len(hit) > best[nid][0]:
+                    best[nid] = (len(hit), i)
+        match = "words"
+        if not best:   # nothing mentions the words: fall back to meaning, still sorted by date
+            match = "similar meaning"
+            hits = search(words, self.cfg, self.model(), c, self.vault.vecs, top_k=k, collapse=True)
+            best = {c.at[i, "note_id"]: (0, i) for i, _ in hits}
+        dated = sorted((n for n in best if c.at[best[n][1], "date"]),
+                       key=lambda n: c.at[best[n][1], "date"], reverse=not oldest_first)
+        order = dated + [n for n in best if not c.at[best[n][1], "date"]]   # undated last either way
+        return match, len(best), [(best[n][1], sorted(given[s] for s in found.get(n, ()))) for n in order[:k]]
 
     def note_text(self, note_id):
         """The note's full text from its source, else rebuilt from its indexed chunks (source not readable now)."""
@@ -168,10 +236,27 @@ def build_server(notes):
                           collapse=False)
             # KB:DECISION (§7 stage 5, v5) passages go out with links cleaned, as the answer model gets them.
             results = [{"rank": r, "note_id": v.chunks.at[i, "note_id"], "title": v.chunks.at[i, "title"],
-                        "score": round(s, 3), "text": clean_links(v.chunks.at[i, "text"])}
+                        "date": v.chunks.at[i, "date"], "score": round(s, 3),
+                        "text": clean_links(v.chunks.at[i, "text"])}
                        for r, (i, s) in enumerate(hits, 1)]
             log(f"search_notes: {len(results)} passages in {time.perf_counter() - t0:.1f} s")
             return {"results": results, "notes_indexed": stats["notes"], "warning": warning(stats)}
+
+    @server.tool(annotations=READ_ONLY)
+    def mentions_by_date(words: str, oldest_first: bool = False, k: int = 10) -> Mentions:
+        """Notes that mention a name, place or keyword, sorted by date (newest first unless oldest_first). For
+        "when did I last / first ..." and "how often ..." questions. `words`: just the name or keyword, e.g.
+        "Sam" or "climbing". Returns the match kind, how many notes matched, and the first k (max 30)."""
+        from journal_rag.generate import clean_links
+        with notes.lock:
+            t0 = time.perf_counter()
+            stats = notes.refresh()
+            match, total, picks = notes.mentions(words, oldest_first, max(1, min(int(k), MAX_K)))
+            c = notes.vault.chunks
+            results = [{"note_id": c.at[i, "note_id"], "title": c.at[i, "title"], "date": c.at[i, "date"],
+                        "matched": matched, "text": clean_links(c.at[i, "text"])} for i, matched in picks]
+            log(f"mentions_by_date: {total} notes ({match}) in {time.perf_counter() - t0:.1f} s")
+            return {"match": match, "total": total, "results": results, "warning": warning(stats)}
 
     @server.tool(annotations=READ_ONLY)
     def read_note(note_id: str) -> Note:
@@ -234,6 +319,8 @@ def main():
                      help="index Day One's entries through its MCP server (optionally the path to its `dayone` CLI)")
     ap.add_argument("--index-dir", help="where the index is kept (default ~/.cache/journal-rag/<source>)")
     ap.add_argument("--build", action="store_true", help="build or update the index, print counts, and exit")
+    ap.add_argument("--answer-model", help="Ollama model for ask_notes (default: config.yaml llm_model). Use the "
+                                           "chat client's model name so Ollama keeps one copy loaded")
     args = ap.parse_args()
 
     if args.dayone:
@@ -247,6 +334,11 @@ def main():
         ap.error("give --notes-dir (or NOTES_DIR) or --dayone")
     index_dir = Path(args.index_dir).expanduser() if args.index_dir else default_dir
     cfg = load_server_config(index_dir)
+    if args.answer_model:
+        # KB:DECISION a copy of the locked model under another name (e.g. a Modelfile `FROM gemma4:e4b` that only sets
+        # chat defaults) answers exactly as the locked one: generate.py sends temperature and num_ctx with every call.
+        # Sharing the client's model name means Ollama loads it once instead of twice (16 GB laptop, §9).
+        cfg["llm_model"] = args.answer_model
 
     if args.build:
         notes = Notes(source, index_dir, cfg)

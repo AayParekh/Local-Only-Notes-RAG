@@ -135,7 +135,7 @@ def test_tools_listed_read_only(server):
         async with Client(server) as c:
             return (await c.list_tools()).tools
     tools = {t.name: t for t in asyncio.run(go())}
-    assert set(tools) == {"search_notes", "read_note", "ask_notes"}
+    assert set(tools) == {"search_notes", "mentions_by_date", "read_note", "ask_notes"}
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
@@ -172,3 +172,24 @@ def test_ask_notes_reports_refused_model(server, monkeypatch):
     monkeypatch.setattr(generate, "answer_question", refuse)
     r = call(server, "ask_notes", {"question": "anything"})
     assert r.is_error and "refused" in r.content[0].text   # an error result, not a dead server
+
+
+def test_folder_dates_come_from_the_file_name(vault_dir, tmp_path, tok):
+    v = make_vault(vault_dir, tmp_path, tok)
+    v.refresh()
+    dates = dict(zip(v.chunks["note_id"], v.chunks["date"]))
+    assert dates["Daily/2026-04-02.md"] == "2026-04-02" and dates["Fitness/Gym log.md"] == ""
+
+
+def test_mentions_by_date_puts_dated_mentions_first(server):
+    r = call(server, "mentions_by_date", {"words": "when did I last squat?"}).structured_content
+    assert r["match"] == "words" and r["total"] == 3   # the daily note, the gym log, the running note ("squats")
+    first = r["results"][0]
+    assert first["note_id"] == "Daily/2026-04-02.md" and first["date"] == "2026-04-02"
+    assert first["matched"] == ["squat"]
+    assert [x["date"] for x in r["results"][1:]] == ["", ""]   # undated notes come last
+
+
+def test_mentions_by_date_needs_a_keyword(server):
+    r = call(server, "mentions_by_date", {"words": "when did I last see"})
+    assert r.is_error and "keyword" in r.content[0].text
