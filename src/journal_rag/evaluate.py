@@ -184,8 +184,8 @@ def run_signature(cfg, args, q_hash):
 
 
 STAT_COLS = ["wall_s", "gen_s", "load_s", "prompt_tokens", "reply_tokens", "tool_calls"]   # per reply (answer_question)
-ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", *STAT_COLS, "tools",
-               "answer", "thinking"]   # KB:PRIVACY answer and thinking are text: these files stay in the private data folder
+ANSWER_COLS = ["id", "category", "split", "correct", "citations_ok", "truncated", "route", "gold_cut", *STAT_COLS,
+               "tools", "answer", "thinking"]   # KB:PRIVACY answer and thinking are text: these files stay in the private data folder
 
 
 def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
@@ -204,8 +204,10 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
         if r.id in done:
             continue
         try:
+            gold = [n for n in r.answer_note_ids.split(";") if n] if cfg.get("gold_context") else None
             reply, _, _, problems, label, stats = answer_question(r.question, cfg, model, chunks, vecs, kinds=kinds,
-                                                                         think=bool(cfg.get("think", False)))
+                                                                         think=bool(cfg.get("think", False)),
+                                                                         gold_ids=gold)
         except (Exception, KeyboardInterrupt) as e:   # a timeout, Ollama down, out of memory, or you pressing Ctrl-C
             sys.exit(f"\nstopped at {r.id} ({len(done)} of {len(q)} saved): {type(e).__name__} {e}\n"
                      f"fix the cause (see README: free memory, is Ollama running?), then continue with:  --answers --resume {run_id}")
@@ -213,15 +215,16 @@ def score_answers(q, cfg, model, chunks, vecs, kinds, partial, run_id):
         cut = any(p.startswith(CUT_OFF) for p in problems)
         verdict = "judge" if ok is None else ("correct" if ok else "WRONG")
         print(f"  {r.id:<8}{verdict:<9}citations {'ok' if not problems else 'FLAGGED'}  {stats['wall_s']:5.1f} s"
-              + (f"  routed {label}" if label else "") + ("  (reply cut off at the token cap)" if cut else ""))
+              + (f"  routed {label}" if label else "") + ("  (reply cut off at the token cap)" if cut else "")
+              + ("  (gold note sent as a window)" if stats["gold_cut"] else ""))
         row = pd.DataFrame([dict(id=r.id, category=r.category, split=r.split, correct=ok,
-                                 citations_ok=not problems, truncated=cut, route=label,
+                                 citations_ok=not problems, truncated=cut, route=label, gold_cut=stats["gold_cut"],
                                  **{c: round(stats[c], 3) for c in STAT_COLS}, tools=stats["tools"], answer=reply,
                                  thinking=stats["thinking"])])[ANSWER_COLS]
         row.to_csv(partial, mode="a", header=not partial.exists(), index=False)
         done.append(r.id)
     ans = pd.read_csv(partial, dtype=str, keep_default_na=False)
-    for c in ("citations_ok", "truncated"):
+    for c in ("citations_ok", "truncated", "gold_cut"):
         ans[c] = ans[c].eq("True")
     ans["correct"] = ans["correct"].map(lambda s: {"True": True, "False": False}.get(s))   # "" (judge-only) -> None
     ans[STAT_COLS] = ans[STAT_COLS].apply(pd.to_numeric, errors="coerce")
@@ -274,6 +277,13 @@ def main():
     q_hash = hashlib.sha256(path.read_bytes()).hexdigest()[:12]   # same hash prep_questions prints
     if args.split != "all":
         q = q[q["split"] == args.split]
+    if cfg.get("gold_context"):
+        # KB:SPEC gold-context mode (generate.gold_passages): unanswerable questions have no gold notes, so it scores
+        # answerable ones only; compare it with a normal run on the same questions, not with that run's overall score.
+        if not args.answers:
+            sys.exit("gold_context changes only the answers: add --answers.")
+        q = q[q["category"] != UNANSWERABLE]
+        print("gold-context mode: the gold notes replace retrieval; answerable questions only")
     if q.empty:
         sys.exit(f"no questions in split {args.split!r}")
 
@@ -379,6 +389,9 @@ def main():
         print(f"\n  answer accuracy (key phrases) {fmt(scored['correct'].mean())} over {len(ans) - n_judge_only}; "
               f"citation check passed {fmt(ans['citations_ok'].mean())}"
               + (f"; {n_judge_only} judge-only question(s) left for judge.py" if n_judge_only else ""))
+        if cfg.get("gold_context"):
+            row["gold_cut_share"] = ans["gold_cut"].mean()
+            print(f"  gold notes sent as a window, not whole: {ans['gold_cut'].sum()} of {len(ans)}")
         if ans["truncated"].any():   # also counted in the citation check; listed because a cut-off reply is not a fair test
             print(f"  cut off at the {ANSWER_TOKEN_CAP}-token cap: {', '.join(ans.loc[ans['truncated'], 'id'])}")
         for c, v in acc.items():
@@ -404,7 +417,8 @@ def main():
     if args.answers:
         # answers also cover unanswerable questions; route is the router's label (ids and labels only), blank if not routed
         # plus each reply's seconds and token counts (numbers only)
-        per_q = per_q.merge(ans[["id", "correct", "route", "wall_s", "prompt_tokens", "reply_tokens", "tool_calls"]]
+        per_q = per_q.merge(ans[["id", "correct", "route", "gold_cut", "wall_s", "prompt_tokens", "reply_tokens",
+                                 "tool_calls"]]
                             .rename(columns={"wall_s": "answer_s"}), on="id", how="outer")
     if "source" in q.columns:   # last, so the outer merge's unanswerable rows get it too; compare scripts read columns by name
         per_q["source"] = per_q["id"].map(q.set_index("id")["source"])

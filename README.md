@@ -50,6 +50,7 @@ uv run python -m journal_rag.review_answers init | summary | rescore   # summary
 uv run python -m journal_rag.review_answers judge-check --run RUN_ID   # sheet: you vs judge vs phrase score, who is right
 uv run python -m journal_rag.pass_at_k        # 5 judged dev runs of the current config: pass@j, pass^j
 uv run python -m journal_rag.pass_at_k --split holdout --confirm-holdout   # once, at the very end
+uv run python -m journal_rag.pass_at_k --set gold_context=true --k 3   # gold notes instead of retrieval (answerable only)
 ```
 
 Tests (made-up notes and fake models only; no data folder, Ollama or download needed): `uv run pytest`.

@@ -9,7 +9,7 @@ import ollama
 
 from journal_rag import router
 from journal_rag.config import load_config
-from journal_rag.embed import load_index
+from journal_rag.embed import embed_query, load_index
 from journal_rag.search import search
 from journal_rag.suggest_questions import ensure_local
 
@@ -367,13 +367,47 @@ def assemble_context(cfg, chunks, hits, label):
     passages with it."""
     v = variant(cfg)
     system, passages, notes = _select_passages(v, chunks, hits, label)
+    return system, *_finish_passages(v, chunks, passages, notes)
+
+
+def _finish_passages(v, chunks, passages, notes):
+    """The variant's text changes to passages already chosen: link cleanup, then note titles."""
     if v.get("clean_links"):
         passages = [clean_links(p) for p in passages]
     if v.get("titles"):
         titles = dict(zip(chunks["note_id"], chunks["title"]))
         passages = [f"Note: {str(titles[n])[:TITLE_CHARS]}\n{p}" if str(titles[n]).strip() else p
                     for n, p in zip(notes, passages)]
-    return system, passages, notes
+    return passages, notes
+
+
+# KB:SPEC gold-context mode (evaluation only, `gold_context` in config.yaml): the question's gold notes replace
+# retrieval, so the score is what the answer model reaches when handed the right notes; the gap to a normal run is
+# what retrieval loses. Router, system prompt and text cleanup stay the variant's.
+# KB:DECISION each note whole, or its window around the chunk nearest the question (dense score), up to
+# GOLD_NOTE_TOKENS (the list path's 2,000); all gold notes together at most GOLD_TOTAL_TOKENS, split evenly, so the
+# prompt fits num_ctx 8192 with the system prompt and the 1,024-token reply cap.
+# KB:LIMIT a window can miss the answer in a long note, and window sizes are in embedder tokens (chunk n_tokens,
+# titles and overlap included, so they overcount). `gold_cut` per reply says where a note was not sent whole.
+GOLD_NOTE_TOKENS = 2000
+GOLD_TOTAL_TOKENS = 5000
+
+
+def gold_passages(chunks, vecs, qvec, gold_ids):
+    """(passages, note ids, cut) with each gold note as one passage, in answer_note_ids order. cut is True when any
+    note was sent as a window rather than whole."""
+    cap = min(GOLD_NOTE_TOKENS, GOLD_TOTAL_TOKENS // max(len(gold_ids), 1))
+    passages, notes, cut = [], [], False
+    for nid in gold_ids:
+        rows = chunks.index[chunks["note_id"] == nid]
+        if not len(rows):
+            raise ValueError(f"gold note {nid!r} has no chunks in the index")
+        best = rows[int((vecs[rows] @ qvec).argmax())]
+        text, window = note_window(chunks, best, cap)
+        cut |= len(window) < len(rows)
+        passages.append(text)
+        notes.append(nid)
+    return passages, notes, cut
 
 
 def _select_passages(v, chunks, hits, label):
@@ -423,9 +457,19 @@ def reply_stats(r, started):
 # (index and score), the passages sent, a list of problems with the citations, the router's label ("" if not routed),
 # and the reply's stats: speed and token counts (reply_stats) plus `thinking`, the thinking text ("" when think is off).
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
-                    k=None, chunk_ids=None):
+                    k=None, chunk_ids=None, gold_ids=None):
     check_local(cfg["llm_model"])
     started = time.perf_counter()
+    v = variant(cfg)
+    gold_cut = False
+    if gold_ids is not None:   # gold-context mode: no search; the gold notes are the passages
+        hits = []
+        label = router.route(client(), cfg["llm_model"], question, _router_state) if v.get("route") else ""
+        system = v["list_system"] if label == "list" else v["system"]
+        passages, notes, gold_cut = gold_passages(chunks, vecs, embed_query(model, question, cfg["embed_model"]),
+                                                  gold_ids)
+        passages, notes = _finish_passages(v, chunks, passages, notes)
+        return _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
     # KB:GOTCHA chunk_ids bypasses retrieval (debugging aid, `--chunk-ids`); it ignores kinds and k.
     # If the keyword is in other chunks of the hit's note but not the one sent, search ranked the note right and generation got the wrong
     # piece. If the keyword is in the chunk sent and the model still says NOT FOUND, the problem is the prompt or model; try --think.
@@ -436,7 +480,11 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
     system, passages, label, notes = build_context(question, cfg, chunks, hits)
-    v = variant(cfg)
+    return _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
+
+
+def _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut):
+    """The model calls, citation check and stats, once the passages are chosen (answer_question's return value)."""
     cap = THINK_TOKEN_CAP if think else ANSWER_TOKEN_CAP
     prompt = build_prompt(question, passages, v.get("best_last", False))
     replies, calls, results = [], [], []
@@ -479,7 +527,8 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     total = {key: sum(x.get(key) or 0 for x in replies)
              for key in ("eval_duration", "load_duration", "prompt_eval_count", "eval_count")}
     return text, hits, passages, problems, label, {**reply_stats(total, started), "thinking": thinking,
-                                                    "tool_calls": len(calls), "tools": " ".join(calls)}
+                                                    "tool_calls": len(calls), "tools": " ".join(calls),
+                                                    "gold_cut": gold_cut}
 
 
 def main():

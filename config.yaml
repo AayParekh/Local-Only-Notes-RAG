@@ -13,6 +13,8 @@ prompt_version: "v9"        # KB:SPEC (§7 stage 5) generation variant, a key of
                             # 56.5% vs 54.2% over 134 (dev + spent holdout), a not-worse rule; tuned on the holdout
 think: false                # thinking mode for answers (not the router); only the reply is scored, the thinking is saved beside it
                             # KB:GOTCHA lfm3 needs it on (Liquid: off "not recommended", it reasons inside the reply)
+gold_context: false         # KB:SPEC evaluation only: answer from the gold notes, not retrieval (generate.gold_passages).
+                            # Run with --set gold_context=true; never true for real use
 judge_model: "gemma4:12b"   # KB:DECISION (§7) judge.py grades answers with it; must not be a candidate answer model
 
 # chunking
