@@ -21,7 +21,6 @@ import numpy as np
 import pandas as pd
 
 from journal_rag import search
-from journal_rag.chunk import make_chunker
 from journal_rag.ingest import find_note_files, read_note_file
 
 INDEX_VERSION = 2
@@ -160,6 +159,8 @@ class Vault:
 
     def _update(self, stamps, changed, removed):
         if self._chunk_note is None:
+            # lazy: chunk imports transformers (seconds), and the server must start fast for its client
+            from journal_rag.chunk import make_chunker
             self._chunk_note = make_chunker(self.cfg, self._tok)
         drop = set(changed) | removed
         keep = ~self.chunks["note_id"].isin(drop).to_numpy()
