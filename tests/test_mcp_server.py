@@ -193,3 +193,13 @@ def test_mentions_by_date_puts_dated_mentions_first(server):
 def test_mentions_by_date_needs_a_keyword(server):
     r = call(server, "mentions_by_date", {"words": "when did I last see"})
     assert r.is_error and "keyword" in r.content[0].text
+
+
+def test_server_starts_without_loading_torch():
+    # KB:GOTCHA oterm (pydantic-ai) drops an MCP server that takes over 5 s to start; torch alone takes ~3 s.
+    import subprocess
+    import sys
+    code = ("import sys, journal_rag.mcp_server, journal_rag.dayone; "
+            "print(sorted(m for m in ('torch', 'transformers', 'sentence_transformers') if m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "[]"

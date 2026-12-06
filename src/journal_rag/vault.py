@@ -17,12 +17,12 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 
 import numpy as np
 import pandas as pd
 
-from journal_rag import search
 from journal_rag.ingest import find_note_files, read_note_file
 
 INDEX_VERSION = 3   # 3: chunks carry the note's date
@@ -204,8 +204,12 @@ class Vault:
         # newer stamp, so the next refresh reads the note again.
         self.stamps = dict(stamps)
         # KB:GOTCHA search caches by id(chunks); a new DataFrame can reuse a freed id, so clear them on every change.
-        search._bm25_cache.clear()
-        search._rare_cache.clear()
+        # KB:GOTCHA looked up, not imported: search imports torch (~3 s), and MCP clients drop a server that takes
+        # over 5 s to start (oterm via pydantic-ai). Not yet imported means no caches to clear.
+        search = sys.modules.get("journal_rag.search")
+        if search is not None:
+            search._bm25_cache.clear()
+            search._rare_cache.clear()
         self._save()
         return len(new)
 
