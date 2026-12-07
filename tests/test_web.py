@@ -48,6 +48,13 @@ def test_page_and_info(server):
     assert status == 200 and json.loads(body)["notes"] == 11
 
 
+def test_bundled_fonts_only(server):
+    status, ctype, body = request(server, "GET", "/fonts/iAWriterQuattroS-Regular.woff2")
+    assert status == 200 and ctype == "font/woff2" and body[:4] == b"wOF2"
+    assert request(server, "GET", "/fonts/LICENSE.md")[0] == 404             # only the .woff2 files
+    assert request(server, "GET", "/fonts/../web.py")[0] == 404
+
+
 def test_ask_runs_the_pipeline(server, notes):  # noqa: F811
     status, ctype, body = ask(server, "What did I do on April 2?")
     lines = [json.loads(x) for x in body.decode().splitlines()]

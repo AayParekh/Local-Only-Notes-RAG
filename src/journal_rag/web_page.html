@@ -4,101 +4,232 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Notes</title>
+<script>
+  // Theme before first paint: the saved choice (this browser only), else the system's.
+  (() => {
+    let t = null;
+    try { t = localStorage.getItem("theme"); } catch (e) {}
+    if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
 <style>
+  /* iA Writer Quattro & Mono (SIL OFL), bundled: see fonts/LICENSE.md */
+  @font-face { font-family: "Quattro"; src: url(/fonts/iAWriterQuattroS-Regular.woff2) format("woff2");
+               font-weight: 400; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Quattro"; src: url(/fonts/iAWriterQuattroS-Italic.woff2) format("woff2");
+               font-weight: 400; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Quattro"; src: url(/fonts/iAWriterQuattroS-Bold.woff2) format("woff2");
+               font-weight: 700; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Quattro"; src: url(/fonts/iAWriterQuattroS-BoldItalic.woff2) format("woff2");
+               font-weight: 700; font-style: italic; font-display: swap; }
+  @font-face { font-family: "WriterMono"; src: url(/fonts/iAWriterMonoS-Regular.woff2) format("woff2");
+               font-weight: 400; font-style: normal; font-display: swap; }
+
+  /* Day: warm paper, sage ink accents, a soft highlighter for citations */
   :root {
-    --bg: #faf9f7; --panel: #ffffff; --ink: #1f1d1a; --muted: #6b665f; --line: #e6e2dc;
-    --accent: #2f5d50; --accent-ink: #ffffff; --you: #eef3f1; --warn: #8a5a00; --warn-bg: #fff6e0;
-    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --bg: #f4efe4; --page: #fbf8f2; --ink: #2d2b27; --muted: #7d766a; --faint: #a39b8d; --line: #e3dacb;
+    --rule: rgba(96, 128, 160, .11); --margin: rgba(204, 112, 98, .45);
+    --accent: #3d6e66; --accent-ink: #fbf8f2; --accent-soft: #e2ebe6;
+    --you: #6b5aa6;
+    --hl: #fbe7a6; --hl-hot: #f7d873; --hl-ink: #5a4500;
+    --warn: #a2551f; --warn-bg: #f9e8d8;
+    --shadow: 0 1px 2px rgba(60, 50, 30, .05), 0 6px 24px -8px rgba(60, 50, 30, .12);
+    --sans: "Quattro", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --mono: "WriterMono", ui-monospace, "SF Mono", Menlo, monospace;
+    color-scheme: light;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #161514; --panel: #1f1e1c; --ink: #ece9e4; --muted: #a29d95; --line: #34322e;
-      --accent: #7fb8a6; --accent-ink: #10201b; --you: #23302c; --warn: #f0c46a; --warn-bg: #2e2613;
-    }
+  /* Night: a notebook by lamplight, not pure black */
+  [data-theme="dark"] {
+    --bg: #1b1a18; --page: #232220; --ink: #e8e3d9; --muted: #a39c8f; --faint: #6f695f; --line: #37342f;
+    --rule: rgba(160, 180, 210, .06); --margin: rgba(214, 120, 106, .32);
+    --accent: #8cc2b5; --accent-ink: #15211e; --accent-soft: #263330;
+    --you: #b6a8e6;
+    --hl: rgba(236, 196, 92, .20); --hl-hot: rgba(236, 196, 92, .38); --hl-ink: #f3d68a;
+    --warn: #e9a56b; --warn-bg: #36281c;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px -10px rgba(0, 0, 0, .5);
+    color-scheme: dark;
   }
+
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--ink); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI",
-         system-ui, sans-serif; display: flex; flex-direction: column; }
-  header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline;
-           gap: 14px; flex-wrap: wrap; }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  header .meta { color: var(--muted); font-size: 13px; }
-  header .new { margin-left: auto; font: inherit; font-size: 13px; color: var(--ink); background: var(--panel);
-                border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
-  header .new:hover { border-color: var(--accent); }
-  main { flex: 1; overflow-y: auto; }
-  .thread { max-width: 760px; margin: 0 auto; padding: 24px 20px 12px; }
-  .empty { color: var(--muted); text-align: center; margin-top: 18vh; }
-  .empty p { margin: 6px 0; }
-  .empty .examples { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-  .empty button { font: inherit; font-size: 14px; color: var(--ink); background: var(--panel);
-                  border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
-  .empty button:hover { border-color: var(--accent); }
-  .q { background: var(--you); border-radius: 14px; padding: 10px 14px; margin: 22px 0 10px auto;
-       width: fit-content; max-width: 85%; white-space: pre-wrap; }
-  .a { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
-  .steps { font-family: var(--mono); font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
-  .steps summary { cursor: pointer; user-select: none; }
+  body { background: var(--bg); color: var(--ink); font: 17px/1.65 var(--sans); display: flex; flex-direction: column;
+         -webkit-font-smoothing: antialiased; transition: background-color .25s, color .25s; }
+  ::selection { background: var(--hl-hot); color: inherit; }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+  /* header */
+  header { padding: 14px 24px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 700; letter-spacing: -.01em; display: flex; align-items: center;
+              gap: 9px; }
+  header h1 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+  header .meta { color: var(--muted); font: 12px/1.4 var(--mono); overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; min-width: 0; }
+  header .tools { margin-left: auto; display: flex; gap: 8px; flex-shrink: 0; }
+  .pill { font-size: 13.5px; background: transparent; border: 1px solid var(--line); border-radius: 999px;
+          padding: 5px 13px; cursor: pointer; color: var(--muted); transition: border-color .15s, color .15s; }
+  .pill:hover { border-color: var(--accent); color: var(--ink); }
+  .icon { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+  .icon svg { width: 16px; height: 16px; }
+  [data-theme="light"] .icon .sun, [data-theme="dark"] .icon .moon { display: none; }
+
+  main { flex: 1; overflow-y: auto; scroll-behavior: smooth; }
+  .thread { max-width: 760px; margin: 0 auto; padding: 28px 24px 24px; }
+
+  /* empty state */
+  .empty { text-align: center; margin-top: 14vh; color: var(--muted); }
+  .empty h2 { color: var(--ink); font-size: 26px; font-weight: 700; letter-spacing: -.015em; margin: 0 0 14px; }
+  .empty p { margin: 4px auto; max-width: 44em; font-size: 15.5px; }
+  .empty .examples { margin-top: 26px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+  .empty .examples button { font-size: 15px; color: var(--ink); background: var(--page); border: 1px solid var(--line);
+                            border-radius: 999px; padding: 7px 15px; cursor: pointer; box-shadow: var(--shadow);
+                            transition: border-color .15s, transform .15s; }
+  .empty .examples button:hover { border-color: var(--accent); transform: translateY(-1px); }
+
+  /* one question and its answer: an entry in the notebook */
+  .entry { margin: 0 0 40px; position: relative; }
+  .q { display: flex; gap: 14px; align-items: baseline; margin: 0 0 12px; padding: 0 4px; }
+  .q time { font: 12px var(--mono); color: var(--faint); flex-shrink: 0; }
+  .q .text { font-size: 19px; font-weight: 700; letter-spacing: -.01em; line-height: 1.4; white-space: pre-wrap;
+             overflow-wrap: anywhere; color: var(--ink); border-left: 3px solid var(--you); padding-left: 12px; }
+
+  /* the answer: a page with a margin line */
+  .a { background: var(--page); border-radius: 4px 14px 14px 4px; padding: 18px 24px 16px 30px; position: relative;
+       box-shadow: var(--shadow); border: 1px solid var(--line); }
+  .a::before { content: ""; position: absolute; left: 14px; top: 0; bottom: 0; width: 1.5px; background: var(--margin); }
+  .answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 28px; font-size: 17px;
+            background-image: repeating-linear-gradient(to bottom, transparent 0 27px, var(--rule) 27px 28px); }
+  .pending { color: var(--muted); font-style: italic; display: flex; align-items: center; gap: 10px; }
+  .pending::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+                     animation: breathe 1.6s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+  .error { color: var(--warn); }
+
+  /* steps: open while working, folded once the answer is in */
+  .steps { font: 12px/1.55 var(--mono); color: var(--muted); margin: 0 0 12px; }
+  .steps summary { cursor: pointer; user-select: none; color: var(--faint); width: fit-content; }
+  .steps summary:hover { color: var(--muted); }
   .steps ol { list-style: none; margin: 6px 0 0; padding: 0; }
-  .steps li { padding-left: 1.2em; text-indent: -1.2em; margin: 2px 0; overflow-wrap: anywhere; }
-  .steps li::before { content: "▸ "; color: var(--accent); }
-  .answer { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .sources { margin-top: 10px; font-size: 13.5px; color: var(--muted); }
-  .sources span { display: block; }
-  .sources details { margin: 3px 0; border-radius: 8px; }
-  .sources details > summary { cursor: pointer; color: var(--ink); list-style-position: outside; margin-left: 1.1em; }
-  .sources details > summary .n { color: var(--accent); font-weight: 600; }
-  .sources .passage { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); background: var(--you);
-                      border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; margin: 6px 0 8px;
-                      font-size: 14px; line-height: 1.5; max-height: 22em; overflow-y: auto; }
-  .sources .others > summary { color: var(--muted); }
-  .sources .others > details { margin-left: 1em; }
-  .sources details.flash { animation: flash 1.2s ease-out; }
-  @keyframes flash { from { background: var(--warn-bg); } to { background: transparent; } }
-  .cite { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer;
-          text-decoration: underline dotted; text-underline-offset: 3px; }
-  .cite.missing { color: var(--warn); cursor: help; text-decoration: line-through; }
-  .flag { margin-top: 10px; font-size: 13.5px; color: var(--warn); background: var(--warn-bg);
-          border-radius: 8px; padding: 6px 10px; }
-  .usage { margin-top: 8px; font-size: 12px; color: var(--muted); }
-  .pending { color: var(--muted); font-style: italic; }
-  .rate { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12.5px;
-          color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
-  .rate .group { display: inline-flex; align-items: center; gap: 4px; }
-  .rate .label { margin-right: 2px; }
-  .rate button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
-                 border-radius: 999px; padding: 2px 9px; cursor: pointer; }
+  .steps li { padding-left: 1.3em; text-indent: -1.3em; margin: 2px 0; overflow-wrap: anywhere; }
+  .steps li::before { content: "→ "; color: var(--accent); }
+
+  /* citations: highlighter marks in the text, matched by the source list */
+  .cite { font: 700 12.5px/1 var(--mono); color: var(--hl-ink); background: var(--hl); border: 0; border-radius: 4px;
+          padding: 2px 5px; margin: 0 1px; cursor: pointer; vertical-align: 1px; transition: background .15s; }
+  .cite:hover, .cite.hot { background: var(--hl-hot); }
+  .cite.missing { color: var(--warn); background: var(--warn-bg); text-decoration: line-through; cursor: help; }
+  .bracket { display: none; }   /* on screen the highlighted marks replace the [ ] */
+
+  .sources { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 14.5px; }
+  .sources .heading { display: block; font: 11.5px var(--mono); text-transform: uppercase; letter-spacing: .08em;
+                      color: var(--faint); margin-bottom: 6px; }
+  .sources .plain { display: block; color: var(--muted); }
+  .sources details { border-radius: 8px; transition: background .3s; }
+  .sources details > summary { cursor: pointer; list-style: none; padding: 4px 6px; border-radius: 8px;
+                               display: flex; gap: 10px; align-items: baseline; color: var(--ink); }
+  .sources details > summary::-webkit-details-marker { display: none; }
+  .sources details > summary:hover { background: var(--accent-soft); }
+  .sources details > summary .n { font: 700 12px/1 var(--mono); color: var(--hl-ink); background: var(--hl);
+                                  border-radius: 4px; padding: 3px 6px; flex-shrink: 0; }
+  .sources details > summary .title { overflow-wrap: anywhere; }
+  .sources details > summary .chev { margin-left: auto; color: var(--faint); transition: transform .2s; flex-shrink: 0; }
+  .sources details[open] > summary .chev { transform: rotate(90deg); }
+  .sources details.hot > summary { background: var(--hl); }
+  .sources .passage { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); background: var(--bg);
+                      border-left: 3px solid var(--hl-hot); border-radius: 2px 8px 8px 2px; padding: 10px 14px;
+                      margin: 4px 0 10px 6px; font-size: 15px; line-height: 1.6; max-height: 22em; overflow-y: auto; }
+  .sources .others { margin-top: 4px; }
+  .sources .others > summary { color: var(--muted); font-size: 13.5px; }
+  .sources .others > summary .n { display: none; }
+  .sources .others > details { margin-left: 12px; }
+  .sources .others .passage { border-left-color: var(--line); }
+  .sources details.flash > summary { animation: flash 1.4s ease-out; }
+  @keyframes flash { from { background: var(--hl-hot); } to { background: transparent; } }
+
+  .flag { margin-top: 12px; font-size: 14px; color: var(--warn); background: var(--warn-bg); border-radius: 8px;
+          padding: 7px 12px; }
+  .usage { margin-top: 10px; font: 11.5px var(--mono); color: var(--faint); text-align: right; }
+
+  /* ratings: folded away beside the answer, out of the reading column */
+  .rate { font-size: 13px; color: var(--muted); }
+  .rate > summary { list-style: none; cursor: pointer; user-select: none; display: inline-flex; align-items: center;
+                    gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent;
+                    color: var(--faint); transition: color .15s, border-color .15s, opacity .2s; }
+  .rate > summary::-webkit-details-marker { display: none; }
+  .rate > summary:hover, .rate[open] > summary { color: var(--ink); border-color: var(--line); }
+  .rate > summary svg { width: 13px; height: 13px; }
+  .rate.done > summary { color: var(--accent); }
+  .rate .body { margin-top: 8px; padding: 12px; background: var(--page); border: 1px solid var(--line);
+                border-radius: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow); }
+  .rate .group { display: flex; flex-direction: column; gap: 4px; }
+  .rate .label { font: 11px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
+  .rate .opts { display: flex; flex-wrap: wrap; gap: 4px; }
+  .rate button { background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px;
+                 cursor: pointer; font-size: 13px; }
   .rate button:hover { border-color: var(--accent); }
   .rate button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-  .rate select, .rate input { font: inherit; color: var(--ink); background: var(--panel);
-                              border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
-  .rate input { flex: 1 1 180px; min-width: 140px; }
-  .rate .status { min-width: 4em; }
+  .rate select, .rate input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+                              padding: 4px 8px; font-size: 13px; width: 100%; }
+  .rate .status { font: 11.5px var(--mono); min-height: 1.4em; }
   .rate .status.bad { color: var(--warn); }
-  .error { color: var(--warn); }
+  /* narrow: under the page, at the right */
+  .entry > .rate { display: flex; flex-direction: column; align-items: flex-end; margin-top: 8px; }
+  .entry > .rate .body { align-self: stretch; }
+  /* wide: in the right margin, beside the page, following it down as you read */
+  @media (min-width: 1240px) {
+    .entry > .rate { position: absolute; left: calc(100% + 24px); top: 0; bottom: 0; width: 210px; margin: 0;
+                     align-items: flex-start; }
+    .entry > .rate > summary { position: sticky; top: 12px; opacity: .55; }
+    .entry:hover > .rate > summary, .entry > .rate[open] > summary, .entry > .rate.done > summary { opacity: 1; }
+    .entry > .rate[open] > summary { position: static; }
+    .entry > .rate .body { position: sticky; top: 12px; }
+  }
+
+  /* composer */
   footer { border-top: 1px solid var(--line); background: var(--bg); }
-  form { max-width: 760px; margin: 0 auto; padding: 12px 20px 6px; display: flex; gap: 10px; }
-  textarea { flex: 1; resize: none; font: inherit; color: var(--ink); background: var(--panel);
-             border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-height: 46px;
-             max-height: 180px; }
-  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-  form button { font: inherit; font-weight: 600; background: var(--accent); color: var(--accent-ink); border: 0;
-                border-radius: 12px; padding: 0 18px; cursor: pointer; }
-  form button:disabled { opacity: .5; cursor: default; }
-  .cost { max-width: 760px; margin: 0 auto; padding: 0 20px 12px; font-size: 12px; color: var(--muted); }
+  form { max-width: 760px; margin: 0 auto; padding: 14px 24px 6px; display: flex; gap: 10px; align-items: flex-end; }
+  textarea { flex: 1; resize: none; background: var(--page); border: 1px solid var(--line); border-radius: 14px;
+             padding: 11px 14px; min-height: 48px; max-height: 180px; line-height: 1.5; box-shadow: var(--shadow); }
+  textarea::placeholder { color: var(--faint); }
+  textarea:focus { outline: none; border-color: var(--accent); }
+  form button { font-weight: 700; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 14px;
+                height: 48px; padding: 0 20px; cursor: pointer; transition: filter .15s; }
+  form button:hover:not(:disabled) { filter: brightness(1.08); }
+  form button:disabled { opacity: .45; cursor: default; }
+  .cost { max-width: 760px; margin: 0 auto; padding: 0 24px 12px; font: 11.5px var(--mono); color: var(--faint); }
+
+  main::-webkit-scrollbar { width: 10px; }
+  main::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }
+  @media (max-width: 640px) {
+    header { padding: 12px 16px; } header .meta { display: none; }
+    .thread { padding: 20px 14px; } .a { padding: 16px 16px 14px 26px; } .a::before { left: 11px; }
+    form { padding: 12px 14px 6px; } .cost { padding: 0 14px 10px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; }
+                                            main { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Notes</h1>
+  <h1><span class="dot" aria-hidden="true"></span>Notes</h1>
   <span class="meta" id="meta">loading…</span>
-  <button type="button" id="new" class="new" title="Forget this conversation and start over">New chat</button>
+  <div class="tools">
+    <button type="button" id="theme" class="pill icon" title="Switch light / dark" aria-label="Switch light / dark">
+      <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+      </svg>
+      <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+           stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    </button>
+    <button type="button" id="new" class="pill" title="Forget this conversation and start over">New chat</button>
+  </div>
 </header>
 <main id="scroll">
   <div class="thread" id="thread">
     <div class="empty" id="empty">
-      <p>Ask about your notes. Every question searches them; nothing leaves this computer.</p>
+      <h2>What would you like to remember?</h2>
+      <p>Every question searches your notes; nothing leaves this computer.</p>
       <p>Dates work too: “on March 15”, “this past week”, “the last time I saw …”.</p>
       <p>Follow-ups use this conversation; “New chat” or a new tab starts over.</p>
       <div class="examples">
@@ -111,7 +242,7 @@
 </main>
 <footer>
   <form id="form">
-    <textarea id="q" rows="1" placeholder="Ask a question…  (Enter to send, Shift+Enter for a new line)"
+    <textarea id="q" rows="1" placeholder="Ask your notes…  (Enter to send, Shift+Enter for a new line)"
               autofocus></textarea>
     <button id="send" type="submit">Ask</button>
   </form>
@@ -127,6 +258,19 @@ const el = (tag, cls, text) => {
   return e;
 };
 const thread = $("thread"), q = $("q"), send = $("send"), scroll = $("scroll");
+
+// Light / dark: a click saves the choice in this browser; until then the page follows the system setting.
+$("theme").addEventListener("click", () => {
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("theme", t); } catch (e) {}
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+  let saved = null;
+  try { saved = localStorage.getItem("theme"); } catch (err) {}
+  if (!saved) document.documentElement.dataset.theme = e.matches ? "dark" : "light";
+});
+
 // This tab's conversation, sent with each question so follow-ups can be rewritten to stand alone. It lives only in
 // this tab: closing it, or New chat, forgets it.
 let history = [];
@@ -146,8 +290,9 @@ $("new").addEventListener("click", () => {
 
 fetch("/info").then((r) => r.json()).then((i) => {
   ratings = i.ratings || null;
-  $("meta").textContent = `${i.notes} notes · answers by ${i.model} (prompt ${i.prompt}) · ${i.today}` +
+  $("meta").textContent = `${i.notes} notes · ${i.model} · prompt ${i.prompt} · ${i.today}` +
     (i.stale ? " · not re-read, may be out of date" : "");
+  $("meta").title = $("meta").textContent;
   $("cost").textContent = i.summary || "";
 }).catch(() => { $("meta").textContent = "server not reachable"; });
 
@@ -179,41 +324,46 @@ function render(card, r, steps) {
   }
   const passages = r.passages || [];
   const boxes = {};   // passage number -> its <details>
-  card.append(answerWithCites(r.answer, passages.length, boxes));
+  const answer = answerWithCites(r.answer, passages.length, boxes);
+  card.append(answer);
   if (passages.length) {
-    card.append(sourcesBox(passages, boxes));
+    card.append(sourcesBox(passages, boxes, answer));
   } else if (r.sources && r.sources.length) {
     const s = el("div", "sources");
-    s.append(el("span", null, "Sources"));
-    r.sources.forEach((x) => s.append(el("span", null, x)));
+    s.append(el("span", "heading", "Sources"));
+    r.sources.forEach((x) => s.append(el("span", "plain", x)));
     card.append(s);
   }
   (r.flags || []).forEach((f) => card.append(el("div", "flag", f)));
   if (r.usage_line) card.append(el("div", "usage", r.usage_line));
-  if (r.id && ratings) card.append(rateBar(r.id));
+  if (r.id && ratings) card.parentElement.append(rateBar(r.id));
 }
 
-// The answer with each [n] or [n, m] as a link that opens passage n below; a number with no passage is struck out.
+// The answer with each [n] or [n, m] as a marked link that opens passage n below; a number with no passage is
+// struck out. Hovering a mark lights up its source, and the other way round.
 function answerWithCites(text, count, boxes) {
   const div = el("div", "answer");
   const re = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
   let last = 0, m;
   while ((m = re.exec(text)) !== null) {
-    div.append(text.slice(last, m.index), "[");
+    div.append(text.slice(last, m.index), el("span", "bracket", "["));
     m[1].split(",").map((x) => parseInt(x, 10)).forEach((n, i) => {
-      if (i) div.append(", ");
+      if (i) div.append(el("span", "bracket", ", "));
       const ok = n >= 1 && n <= count;
       const b = el(ok ? "button" : "span", ok ? "cite" : "cite missing", String(n));
+      b.dataset.n = n;
       if (ok) {
         b.type = "button";
         b.title = `show passage ${n}`;
         b.addEventListener("click", () => openPassage(boxes[n]));
+        b.addEventListener("mouseenter", () => boxes[n]?.classList.add("hot"));
+        b.addEventListener("mouseleave", () => boxes[n]?.classList.remove("hot"));
       } else {
         b.title = `there is no passage ${n}: the model read ${count}`;
       }
       div.append(b);
     });
-    div.append("]");
+    div.append(el("span", "bracket", "]"));
     last = re.lastIndex;
   }
   div.append(text.slice(last));
@@ -230,36 +380,63 @@ function openPassage(d) {
 }
 
 // Cited passages first, each opening to the text the answer model read; the rest under "other passages".
-function sourcesBox(passages, boxes) {
+function sourcesBox(passages, boxes, answer) {
   const s = el("div", "sources");
+  const marks = (n) => answer.querySelectorAll(`.cite[data-n="${n}"]`);
   const item = (p) => {
     const d = el("details");
     const sum = el("summary");
-    sum.append(el("span", "n", `[${p.n}]`), ` ${p.title}`);
+    sum.append(el("span", "n", String(p.n)), el("span", "title", p.title), el("span", "chev", "›"));
+    sum.addEventListener("mouseenter", () => marks(p.n).forEach((c) => c.classList.add("hot")));
+    sum.addEventListener("mouseleave", () => marks(p.n).forEach((c) => c.classList.remove("hot")));
     d.append(sum, el("div", "passage", p.text || "(text not available)"));
     boxes[p.n] = d;
     return d;
   };
   const cited = passages.filter((p) => p.cited), rest = passages.filter((p) => !p.cited);
-  s.append(el("span", null, cited.length ? "Sources (click to read the passage)" : "Passages read (none cited)"));
+  s.append(el("span", "heading", cited.length ? "Sources" : "Passages read · none cited"));
   (cited.length ? cited : rest).forEach((p) => s.append(item(p)));
   if (cited.length && rest.length) {
     const others = el("details", "others");
-    others.append(el("summary", null, `${rest.length} other passage${rest.length > 1 ? "s" : ""} the model read`));
+    const sum = el("summary");
+    sum.append(el("span", "title", `${rest.length} other passage${rest.length > 1 ? "s" : ""} the model read`),
+               el("span", "chev", "›"));
+    others.append(sum);
     rest.forEach((p) => others.append(item(p)));
     s.append(others);
   }
   return s;
 }
 
-// Quick ratings under an answer. Every change saves the whole rating (the server keeps the latest per answer);
-// clicking a chosen button again clears it.
+// Quick ratings, folded away beside the answer. Every change saves the whole rating (the server keeps the latest
+// per answer); clicking a chosen button again clears it.
+const PENCIL = ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"];
 function rateBar(id) {
-  const bar = el("div", "rate");
+  const box = el("details", "rate");
+  const sum = el("summary");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("fill", "none"); svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2"); svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round"); svg.setAttribute("aria-hidden", "true");
+  for (const d of PENCIL) {
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", d); svg.append(p);
+  }
+  const sumText = el("span", null, "Rate");
+  sum.append(svg, sumText);
+  sum.title = "Rate this answer (saved on this computer only)";
+  const bar = el("div", "body");
+  box.append(sum, bar);
   const state = { id, answer: "", citations: "", reason: "", note: "" };
   const status = el("span", "status");
+  const refresh = () => {
+    const any = state.answer || state.citations || state.reason || state.note;
+    box.classList.toggle("done", Boolean(any));
+    sumText.textContent = any ? "Rated" : "Rate";
+  };
   let timer = null;
   const save = () => {
+    refresh();
     clearTimeout(timer);
     timer = setTimeout(async () => {
       status.className = "status"; status.textContent = "saving…";
@@ -276,8 +453,9 @@ function rateBar(id) {
     }, 250);
   };
   const group = (key, label, options) => {
-    const g = el("span", "group");
+    const g = el("div", "group");
     g.append(el("span", "label", label));
+    const opts = el("div", "opts");
     const buttons = Object.entries(options).map(([value, text]) => {
       const b = el("button", null, text);
       b.type = "button";
@@ -289,7 +467,8 @@ function rateBar(id) {
       });
       return b;
     });
-    g.append(...buttons);
+    opts.append(...buttons);
+    g.append(opts);
     return g;
   };
   bar.append(group("answer", "Answer", ratings.answer), group("citations", "Citations", ratings.citations));
@@ -303,11 +482,12 @@ function rateBar(id) {
   why.addEventListener("change", () => { state.reason = why.value; save(); });
   const note = el("input");
   note.type = "text"; note.maxLength = 1000;
-  note.placeholder = "note (optional; stays on this computer)";
+  note.placeholder = "private note";
+  note.title = "Optional; stays on this computer";
   note.addEventListener("change", () => { state.note = note.value; save(); });
   note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); note.blur(); } });
   bar.append(why, note, status);
-  return bar;
+  return box;
 }
 
 $("form").addEventListener("submit", async (e) => {
@@ -315,17 +495,23 @@ $("form").addEventListener("submit", async (e) => {
   const question = q.value.trim();
   if (!question || send.disabled) return;
   thread.querySelector(".empty")?.remove();
-  thread.append(el("div", "q", question));
+  const entry = el("article", "entry");
+  const head = el("div", "q");
+  const now = new Date();
+  const time = el("time", null, now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  time.dateTime = now.toISOString();
+  head.append(time, el("div", "text", question));
   const card = el("div", "a");
-  const waiting = el("div", "pending", "Working…");
+  const waiting = el("div", "pending", "Reading your notes…");
   card.append(waiting);
-  thread.append(card);
+  entry.append(head, card);
+  thread.append(entry);
   q.value = ""; grow();
   send.disabled = true;
   scroll.scrollTop = scroll.scrollHeight;
   const t0 = Date.now();
   const tick = setInterval(() => {
-    waiting.textContent = `Working… ${Math.round((Date.now() - t0) / 1000)} s`;
+    waiting.textContent = `Reading your notes… ${Math.round((Date.now() - t0) / 1000)} s`;
   }, 1000);
   const steps = stepsBox(card);
   try {
@@ -353,6 +539,13 @@ $("form").addEventListener("submit", async (e) => {
         if (end) break;
       }
       render(card, done || { error: "The answer was cut off." }, steps);
+      if (done && !done.error) {
+        // the answer is in: fold the steps to one quiet line
+        const box = steps.parentElement, n = steps.children.length;
+        box.open = false;
+        box.querySelector("summary").textContent =
+          `${n} step${n === 1 ? "" : "s"} · ${Math.round((Date.now() - t0) / 1000)} s`;
+      }
       if (done && !done.error) turn += 1;
       if (done && !done.error) history.push({ q: done.question || question, a: done.memory || done.answer || "" });
       if (done && done.summary) $("cost").textContent = done.summary;
@@ -363,7 +556,7 @@ $("form").addEventListener("submit", async (e) => {
     clearInterval(tick);
     send.disabled = false;
     q.focus();
-    card.scrollIntoView({ block: "start", behavior: "smooth" });
+    entry.scrollIntoView({ block: "start", behavior: "smooth" });
   }
 });
 </script>

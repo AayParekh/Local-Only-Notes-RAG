@@ -37,6 +37,9 @@ from journal_rag.mcp_server import AnswerFailed
 
 HOST = "127.0.0.1"
 PAGE = Path(__file__).with_name("web_page.html")
+# KB:DECISION the page's fonts (iA Writer Quattro/Mono, SIL OFL, see fonts/LICENSE.md) are bundled and served from
+# here: the page loads nothing from the internet. Only these exact files are served.
+FONTS = {p.name: p for p in Path(__file__).with_name("fonts").glob("*.woff2")}
 MAX_QUESTION_CHARS = 2000
 KEEP_REPLIES = 200   # answers held in memory so they can still be rated; older ones can no longer be
 CHAT_ID = re.compile(r"^[0-9a-f]{8,32}$")
@@ -64,16 +67,17 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return self.headers.get("Host", "") in names and (origin is None or origin in {f"http://{n}" for n in names})
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", cache="no-store"):
         data = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
-        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+        self.send_header("Content-Type", ctype if ctype.startswith("font/") else f"{ctype}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                         "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'")
+                         "style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src data:; "
+                         "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -85,6 +89,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         if self.path == "/":
             return self._send(200, PAGE.read_bytes(), "text/html")
+        if self.path.startswith("/fonts/") and self.path[len("/fonts/"):] in FONTS:
+            return self._send(200, FONTS[self.path[len("/fonts/"):]].read_bytes(), "font/woff2",
+                              cache="max-age=604800")
         if self.path == "/info":
             return self._json(200, {**self.info, "summary": chat.cost_summary(self.usages),
                                     "ratings": {"answer": feedback.ANSWER, "citations": feedback.CITATIONS,
