@@ -186,6 +186,12 @@ VARIANTS["v12"] = {**VARIANTS["v9"], "system": SYSTEM_V12}
 # KB:SPEC (§7 stage 5, item 14, 2026-12-07) v13 = v9, with v12's prompt for opinion-routed questions only
 # (`route_systems`); list-routed ones keep SYSTEM_LIST (no word limit already), the rest SYSTEM_V1.
 VARIANTS["v13"] = {**VARIANTS["v9"], "route_systems": {"opinion": SYSTEM_V12}}
+# KB:DECISION (§7 stage 5, item 14) v13 adopted 2026-12-07 (config.yaml): dev 62.2 / 63.3 / 61.1% vs v9's 57.8 / 56.7 /
+# 64.4%; citation checks 52-56 vs 60-61 of 90 under the current check; owner's replay: opinion-routed 3 better of 4.
+
+# KB:SPEC (§7 stage 5, item 15, 2026-12-07) v14 = v13 with multi-note-routed questions on the length rule too: in the
+# owner's replay, 4 of 9 partial answers were multi-note-routed and unchanged under v13 (v9's prompt for them).
+VARIANTS["v14"] = {**VARIANTS["v9"], "route_systems": {"opinion": SYSTEM_V12, "multi-note": SYSTEM_V12}}
 
 
 def variant(cfg):

@@ -177,6 +177,13 @@ def test_v12_differs_from_v9_in_rule_1_only():
     assert assemble_context({"prompt_version": "v12"}, chunks, hits, "fact") == (SYSTEM_V12, *v9ctx[1:])
 
 
+def test_v14_adds_multi_note_to_the_length_rule():
+    v14 = VARIANTS["v14"]
+    assert system_for(v14, "opinion") == system_for(v14, "multi-note") == SYSTEM_V12
+    assert system_for(v14, "list") == SYSTEM_LIST
+    assert all(system_for(v14, x) == SYSTEM_V1 for x in ("fact", "pick", ""))
+
+
 def test_v13_uses_the_length_rule_for_opinion_routed_questions_only():
     v13, v9 = VARIANTS["v13"], VARIANTS["v9"]
     assert system_for(v13, "opinion") == SYSTEM_V12
