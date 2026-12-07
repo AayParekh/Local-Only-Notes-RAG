@@ -142,5 +142,10 @@ def test_mentions_by_date_over_day_one(entries_file, tmp_path, tok, monkeypatch)
     assert dates == sorted(dates, reverse=True)
     first = asyncio.run(go({"words": "Piranesi", "oldest_first": True, "k": 1}))
     assert first["results"][0]["date"] == oldest
+    # every entry says "Today": only the ones holding both words are returned, though newer ones say "today"
+    both = asyncio.run(go({"words": "today Piranesi", "k": 30}))
+    assert both["match"] == "all words" and both["total"] == len(piranesi) and both["results"][0]["date"] == newest
+    assert all(x["matched"] == ["piranesi", "today"] for x in both["results"])
+    assert both["others"] == 118 - len(piranesi)   # 118 readable entries say "today" (not the photo)
     none = asyncio.run(go({"words": "zebra"}))
     assert none["match"] == "similar meaning"

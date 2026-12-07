@@ -135,7 +135,7 @@ def test_tools_listed_read_only(server):
         async with Client(server) as c:
             return (await c.list_tools()).tools
     tools = {t.name: t for t in asyncio.run(go())}
-    assert set(tools) == {"search_notes", "mentions_by_date", "read_note", "ask_notes"}
+    assert set(tools) == {"search_notes", "mentions_by_date", "notes_on_date", "read_note", "ask_notes"}
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
@@ -183,11 +183,34 @@ def test_folder_dates_come_from_the_file_name(vault_dir, tmp_path, tok):
 
 def test_mentions_by_date_puts_dated_mentions_first(server):
     r = call(server, "mentions_by_date", {"words": "when did I last squat?"}).structured_content
-    assert r["match"] == "words" and r["total"] == 3   # the daily note, the gym log, the running note ("squats")
+    assert r["match"] == "all words" and r["total"] == 3   # the daily note, the gym log, the running note ("squats")
     first = r["results"][0]
     assert first["note_id"] == "Daily/2026-04-02.md" and first["date"] == "2026-04-02"
     assert first["matched"] == ["squat"]
     assert [x["date"] for x in r["results"][1:]] == ["", ""]   # undated notes come last
+
+
+def test_parse_day():
+    from datetime import date
+    today = date(2026, 12, 6)
+    for text in ["2026-03-15", "Sunday, March 15th", "march 15", "Mar 15", "15 March", "3/15", "March 15, 2026"]:
+        assert mcp_server.parse_day(text, today) == date(2026, 3, 15), text
+    assert mcp_server.parse_day("December 25", today) == date(2025, 12, 25)   # no year: the most recent one
+    assert mcp_server.parse_day("Feb 29", today) == date(2024, 2, 29)
+    with pytest.raises(ValueError):
+        mcp_server.parse_day("last Tuesday", today)
+
+
+def test_notes_on_date(server):
+    r = call(server, "notes_on_date", {"day": "2026-04-02"}).structured_content
+    assert r["weekday"] == "Thursday" and r["total"] == 1
+    assert r["results"][0]["note_id"] == "Daily/2026-04-02.md" and r["results"][0]["text"]
+    span = call(server, "notes_on_date", {"day": "2026-03-14", "days": 30}).structured_content
+    assert [x["date"] for x in span["results"]] == ["2026-03-14", "2026-04-02"] and span["end"] == "2026-04-12"
+    none = call(server, "notes_on_date", {"day": "2026-03-20"}).structured_content
+    assert none["total"] == 0 and none["nearest"] == ["2026-03-14", "2026-04-02"]
+    bad = call(server, "notes_on_date", {"day": "someday"})
+    assert bad.is_error and "YYYY-MM-DD" in bad.content[0].text
 
 
 def test_mentions_by_date_needs_a_keyword(server):
@@ -203,3 +226,9 @@ def test_server_starts_without_loading_torch():
             "print(sorted(m for m in ('torch', 'transformers', 'sentence_transformers') if m in sys.modules))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
+
+
+def test_modelfile_system_is_the_server_instructions():
+    # oterm drops MCP server instructions, so the chat model gets them from the Modelfile's SYSTEM instead
+    text = (Path(__file__).parent.parent / "ollama" / "gemma4-notes.Modelfile").read_text()
+    assert text.split('SYSTEM """', 1)[1].rsplit('"""', 1)[0] == mcp_server.INSTRUCTIONS
