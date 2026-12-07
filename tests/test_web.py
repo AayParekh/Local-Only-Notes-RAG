@@ -96,6 +96,7 @@ def test_ratings_are_saved_privately_and_exported_without_text(server, notes):  
     _, _, body = ask(server, "What did I do on April 2?", **{})
     done = json.loads(body.decode().splitlines()[-1])["done"]
     assert done["trace"]["route"] == "day" and done["trace"]["passages"] >= 1
+    assert done["trace"]["label"] == "fact"   # the answer prompt's router label
 
     assert rate(server, id=done["id"], answer="partial")[0] == 200
     assert rate(server, id=done["id"], answer="partial", citations="wrong", reason="wrong_note",

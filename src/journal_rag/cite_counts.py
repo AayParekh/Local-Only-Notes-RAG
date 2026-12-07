@@ -9,10 +9,11 @@ Each reply in <data>/answers/<run>.csv is put in the first of these that fits:
   no_quote       single citations, none followed by a quote
   some_quoted    some cited passages have a quote right after a citation, some do not
   all_quoted     every cited passage has a quote right after one of its citations
-`grouped` counts replies holding any grouped citation; `nf_cited` counts replies saying NOT FOUND that also cite a
-passage (the check does not special-case them; the owner found some cite the passage that holds the answer). `ok` is
-the run's own citation check. It needs the passages to test quotes and numbers, and they are not saved, so a reply
-here can be all_quoted and still fail (a quote not in the passage, a number past the last passage).
+`grouped` counts replies holding any grouped citation; `nf_cited` counts replies that decline (NOT FOUND, or words
+such as "the passages don't say") and also cite a passage; the owner found some cite the passage that holds the
+answer. `declined` counts every reply that declines in those words, cited or not. `ok` is the run's own citation
+check. It needs the passages to test quotes and numbers, and they are not saved, so a reply here can be all_quoted
+and still fail (a quote not in the passage, a number past the last passage).
 
 Privacy: reads the private answers files and prints counts only, never reply text.
 """
@@ -42,9 +43,18 @@ def kind(answer):
     return "all_quoted" if quoted == labels else "some_quoted"
 
 
+# KB:GOTCHA (2026-12-07) replies decline in their own words too ("the passages don't say"), not only NOT FOUND.
+DECLINE = re.compile(r"NOT FOUND|\b(?:passages?|notes?|text)\b[^.]{0,40}\b(?:do(?:es)?\s*n[o']t|never)\s+"
+                     r"(?:say|state|mention|specify|include|contain|indicate)", re.I)
+
+
+def declines(answer):
+    return bool(DECLINE.search(str(answer).translate(_QUOTES)))
+
+
 def not_found_cited(answer):
     a = str(answer)
-    return "NOT FOUND" in a.upper() and bool(SINGLE.search(a) or GROUPED.search(a))
+    return declines(a) and bool(SINGLE.search(a) or GROUPED.search(a))
 
 
 def table(answers):
@@ -52,13 +62,14 @@ def table(answers):
     df = answers.assign(kind=answers["answer"].map(kind),
                         grouped=answers["answer"].astype(str).str.contains(GROUPED),
                         nf_cited=answers["answer"].map(not_found_cited),
+                        declined=answers["answer"].map(declines),
                         ok=answers["citations_ok"].astype(str).str.lower().isin(["true", "1", "1.0"]),
                         route=answers.get("route", pd.Series("", index=answers.index)).replace("", "-"))
     rows = []
     for route, g in [*df.groupby("route"), ("all", df)]:
         counts = g["kind"].value_counts()
         rows.append({"route": route, "n": len(g), "ok": int(g["ok"].sum()), "grouped": int(g["grouped"].sum()),
-                     "nf_cited": int(g["nf_cited"].sum()),
+                     "nf_cited": int(g["nf_cited"].sum()), "declined": int(g["declined"].sum()),
                      **{k: int(counts.get(k, 0)) for k in KINDS}})
     return pd.DataFrame(rows).set_index("route")
 

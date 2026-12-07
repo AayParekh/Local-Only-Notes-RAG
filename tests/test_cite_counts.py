@@ -1,7 +1,7 @@
 """cite_counts.py: each reply's citation pattern, counted per router label (made-up replies)."""
 import pandas as pd
 
-from journal_rag.cite_counts import kind, table
+from journal_rag.cite_counts import declines, kind, table
 
 
 def test_kinds():
@@ -24,3 +24,9 @@ def test_table_counts_per_route():
     t = table(pd.DataFrame({"answer": ['It was the red one [1] "the red one". NOT FOUND'], "citations_ok": ["True"],
                             "route": ["fact"]}))
     assert t.loc["fact", "nf_cited"] == 1
+
+
+def test_declines_in_other_words():
+    assert declines("NOT FOUND") and declines("The passages don't say which one [2].")
+    assert declines("The notes do not mention it.") and declines("the passage does not state a time")
+    assert not declines("She said the notes were great [1].") and not declines("I don't say it")

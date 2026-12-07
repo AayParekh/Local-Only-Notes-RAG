@@ -250,7 +250,8 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
            "usage": {"router_prompt": 0, "router_reply": 0, "prompt": 0, "reply": 0}}
     # KB:PRIVACY trace holds kinds, counts and booleans only, never text: feedback.py exports it for failure analysis.
     trace = out["trace"] = {"follow_up": "none", "route": "", "dated": False, "answer_runs": 0, "passages": 0,
-                            "citation_check": "none", "second_look": False, "not_found": False, "listed": 0}
+                            "citation_check": "none", "second_look": False, "not_found": False, "listed": 0,
+                            "label": ""}   # label: the answer prompt's router label (fact, list, opinion, ...)
 
     def step(line):
         out["steps"].append(line)
@@ -284,8 +285,10 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
         out["usage"]["prompt"] += a["prompt_tokens"]
         out["usage"]["reply"] += a["reply_tokens"]
         trace["answer_runs"] += 1
+        trace["label"] = a.get("label", "")
         if a["prompt_tokens"]:
-            step(f"answer: {len(a['sources'])} passages, citation check {a['citation_check']}, "
+            kind = f"{a['label']} question, " if a.get("label") else ""   # the answer prompt's router label
+            step(f"answer: {kind}{len(a['sources'])} passages, citation check {a['citation_check']}, "
                  f"{a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} reply tokens")
         return a
 

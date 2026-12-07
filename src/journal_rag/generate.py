@@ -180,6 +180,12 @@ SYSTEM_V12 = SYSTEM_V1.replace(
     V12_RULE_1, 1)
 assert SYSTEM_V12 != SYSTEM_V1
 VARIANTS["v12"] = {**VARIANTS["v9"], "system": SYSTEM_V12}
+# KB:DECISION (§7 stage 5, item 13) v12 not adopted: judge a tie (-1.1, run 20261207T144850), citation checks 45.6%.
+# Fact-routed 27 -> 24 (q102 q125 q50, lost in v10-v12), opinion-routed 12 -> 15: the length rule helps opinion only.
+
+# KB:SPEC (§7 stage 5, item 14, 2026-12-07) v13 = v9, with v12's prompt for opinion-routed questions only
+# (`route_systems`); list-routed ones keep SYSTEM_LIST (no word limit already), the rest SYSTEM_V1.
+VARIANTS["v13"] = {**VARIANTS["v9"], "route_systems": {"opinion": SYSTEM_V12}}
 
 
 def variant(cfg):
@@ -458,16 +464,23 @@ def gold_passages(chunks, vecs, qvec, gold_ids):
     return passages, notes, cut
 
 
+def system_for(v, label):
+    """The variant's system prompt for a router label: the list prompt, a route_systems entry, else its default."""
+    if label == "list" and v.get("route"):
+        return v["list_system"]
+    return v.get("route_systems", {}).get(label, v["system"])
+
+
 def _select_passages(v, chunks, hits, label):
     is_list = label == "list" and v.get("route")
     if not hits or not (is_list or v.get("note_every_route") or label in v.get("note_routes", ())):
-        return v["system"], [chunks.at[i, "text"] for i, _ in hits], [chunks.at[i, "note_id"] for i, _ in hits]
+        return system_for(v, label), [chunks.at[i, "text"] for i, _ in hits], [chunks.at[i, "note_id"] for i, _ in hits]
     # KB:LIMIT the list path trusts the top chunk's note to hold the list (MRR ~0.83 at the note level); if the list sits
     # in the second note, it is still sent as ordinary chunks, as in v1.
     note_text, window = note_window(chunks, hits[0][0], v["list_note_tokens"])
     inside = set(window)
     rest = [i for i, _ in hits if i not in inside]
-    return (v["list_system"] if is_list else v["system"], [note_text, *(chunks.at[i, "text"] for i in rest)],
+    return (system_for(v, label), [note_text, *(chunks.at[i, "text"] for i in rest)],
             [chunks.at[hits[0][0], "note_id"], *(chunks.at[i, "note_id"] for i in rest)])
 
 
@@ -514,7 +527,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
     if gold_ids is not None:   # gold-context mode: no search; the gold notes are the passages
         hits = []
         label = router.route(client(), cfg["llm_model"], question, _router_state) if v.get("route") else ""
-        system = v["list_system"] if label == "list" else v["system"]
+        system = system_for(v, label)
         passages, notes, gold_cut = gold_passages(chunks, vecs, embed_query(model, question, cfg["embed_model"]),
                                                   gold_ids)
         passages, notes = _finish_passages(v, chunks, passages, notes)

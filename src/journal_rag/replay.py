@@ -42,7 +42,8 @@ def save(index_dir, row):
 
 
 def show(label, r, rating=None):
-    print(f"--- {label}")
+    kind = (r.get("trace") or {}).get("label")
+    print(f"--- {label}" + (f", answered as a {kind} question" if kind else ""))
     print(r["answer"])
     for p in r.get("passages") or []:
         if p["cited"]:

@@ -9,11 +9,13 @@ from journal_rag.generate import (
     find_lists,
     join_chunks,
     note_window,
+    system_for,
     SYSTEM_LIST,
     SYSTEM_V1,
     SYSTEM_V10,
     SYSTEM_V11,
     SYSTEM_V12,
+    VARIANTS,
 )
 
 PASSAGES = ["Squat 100 kg for five reps.", "Bench press 70 kg."]
@@ -173,3 +175,15 @@ def test_v12_differs_from_v9_in_rule_1_only():
     chunks, hits = long_note(), [(2, 0.9), (4, 0.8)]
     v9ctx = assemble_context({"prompt_version": "v9"}, chunks, hits, "fact")
     assert assemble_context({"prompt_version": "v12"}, chunks, hits, "fact") == (SYSTEM_V12, *v9ctx[1:])
+
+
+def test_v13_uses_the_length_rule_for_opinion_routed_questions_only():
+    v13, v9 = VARIANTS["v13"], VARIANTS["v9"]
+    assert system_for(v13, "opinion") == SYSTEM_V12
+    assert system_for(v13, "list") == SYSTEM_LIST
+    for label in ("fact", "pick", "multi-note", ""):
+        assert system_for(v13, label) == system_for(v9, label) == SYSTEM_V1
+    chunks, hits = long_note(), [(2, 0.9), (4, 0.8)]
+    for label in ("fact", "opinion", "list"):
+        a, b = (assemble_context({"prompt_version": x}, chunks, hits, label) for x in ("v9", "v13"))
+        assert b[1:] == a[1:] and (b[0] == SYSTEM_V12) == (label == "opinion")   # same passages

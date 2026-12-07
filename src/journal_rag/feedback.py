@@ -104,6 +104,10 @@ def summary(records):
     routes = Counter((r.get("trace", {}).get("route") or "?", r["rating"]["answer"]) for r in rated)
     for kind in sorted({k for k, _ in routes}):
         lines.append(f"  {kind:<7} " + " / ".join(str(routes[(kind, a)]) for a in ANSWER))
+    labels = Counter((r.get("trace", {}).get("label") or "-", r["rating"]["answer"]) for r in rated)
+    lines.append("by answer prompt's question type (good / partial / wrong; - = no answer model ran or not recorded):")
+    for label in sorted({k for k, _ in labels}):
+        lines.append(f"  {label:<10} " + " / ".join(str(labels[(label, a)]) for a in ANSWER))
     reasons = Counter(r["rating"]["reason"] for r in records if r["rating"]["reason"])
     if reasons:
         lines.append("reasons:")

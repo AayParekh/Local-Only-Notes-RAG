@@ -396,7 +396,7 @@ class Notes:
         # within them. Not evaluated on the journal: its question set has no date questions.
         v = self.vault
         scope = scope or "all notes"
-        nothing = {"citation_check": "none", "problems": [], "sources": [], "passages": [], "warning": warn,
+        nothing = {"citation_check": "none", "problems": [], "sources": [], "passages": [], "label": "", "warning": warn,
                    "prompt_tokens": 0,
                    "reply_tokens": 0, "seconds": 0.0}
         if ids is not None:
@@ -447,7 +447,7 @@ class Notes:
         return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
                 "problems": problems, "sources": sources, "warning": warn,
                 # the passage texts as numbered for the answer model; chat.py shows them, the MCP tool drops them
-                "passages": list(passages),
+                "passages": list(passages), "label": label or "",
                 "prompt_tokens": int(stats.get("prompt_tokens") or 0), "reply_tokens": int(stats.get("reply_tokens") or 0),
                 "seconds": round(float(stats.get("wall_s") or 0), 2)}
 
@@ -596,6 +596,7 @@ def build_server(notes, tools=None):
             try:
                 a = notes.answer(question, span, target, oldest, warning(refreshed), scope)
                 a.pop("passages")   # not in Answer: the client already gets the answer and its sources' titles
+                a.pop("label")
                 return a
             except AnswerFailed as e:
                 raise ToolError(str(e)) from None
