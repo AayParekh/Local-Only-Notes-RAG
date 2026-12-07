@@ -396,7 +396,8 @@ class Notes:
         # within them. Not evaluated on the journal: its question set has no date questions.
         v = self.vault
         scope = scope or "all notes"
-        nothing = {"citation_check": "none", "problems": [], "sources": [], "warning": warn, "prompt_tokens": 0,
+        nothing = {"citation_check": "none", "problems": [], "sources": [], "passages": [], "warning": warn,
+                   "prompt_tokens": 0,
                    "reply_tokens": 0, "seconds": 0.0}
         if ids is not None:
             ids = list(ids)
@@ -428,7 +429,7 @@ class Notes:
         try:
             if ids is not None:
                 forget_search_caches(chunks)   # a stale entry for a freed table could share this id
-            text, _, _, problems, label, stats = answer_question(question, self.cfg, self.model(), chunks, vecs)
+            text, _, passages, problems, label, stats = answer_question(question, self.cfg, self.model(), chunks, vecs)
         except SystemExit as e:   # generate.check_local exits on a cloud, remote or missing model
             raise AnswerFailed(f"answer model refused: {e}") from None
         except Exception as e:    # Ollama not running, model not pulled, timeout
@@ -445,6 +446,8 @@ class Notes:
             f"citations {'ok' if not problems else 'flagged'}, {stats['wall_s']:.1f} s")
         return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
                 "problems": problems, "sources": sources, "warning": warn,
+                # the passage texts as numbered for the answer model; chat.py shows them, the MCP tool drops them
+                "passages": list(passages),
                 "prompt_tokens": int(stats.get("prompt_tokens") or 0), "reply_tokens": int(stats.get("reply_tokens") or 0),
                 "seconds": round(float(stats.get("wall_s") or 0), 2)}
 
@@ -591,7 +594,9 @@ def build_server(notes, tools=None):
             oldest = not last_time_of.strip()
             target = (first_time_of if oldest else last_time_of).strip()
             try:
-                return notes.answer(question, span, target, oldest, warning(refreshed), scope)
+                a = notes.answer(question, span, target, oldest, warning(refreshed), scope)
+                a.pop("passages")   # not in Answer: the client already gets the answer and its sources' titles
+                return a
             except AnswerFailed as e:
                 raise ToolError(str(e)) from None
 

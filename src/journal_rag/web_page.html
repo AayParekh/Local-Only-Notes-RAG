@@ -46,6 +46,19 @@
   .answer { white-space: pre-wrap; overflow-wrap: anywhere; }
   .sources { margin-top: 10px; font-size: 13.5px; color: var(--muted); }
   .sources span { display: block; }
+  .sources details { margin: 3px 0; border-radius: 8px; }
+  .sources details > summary { cursor: pointer; color: var(--ink); list-style-position: outside; margin-left: 1.1em; }
+  .sources details > summary .n { color: var(--accent); font-weight: 600; }
+  .sources .passage { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); background: var(--you);
+                      border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; margin: 6px 0 8px;
+                      font-size: 14px; line-height: 1.5; max-height: 22em; overflow-y: auto; }
+  .sources .others > summary { color: var(--muted); }
+  .sources .others > details { margin-left: 1em; }
+  .sources details.flash { animation: flash 1.2s ease-out; }
+  @keyframes flash { from { background: var(--warn-bg); } to { background: transparent; } }
+  .cite { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer;
+          text-decoration: underline dotted; text-underline-offset: 3px; }
+  .cite.missing { color: var(--warn); cursor: help; text-decoration: line-through; }
   .flag { margin-top: 10px; font-size: 13.5px; color: var(--warn); background: var(--warn-bg);
           border-radius: 8px; padding: 6px 10px; }
   .usage { margin-top: 8px; font-size: 12px; color: var(--muted); }
@@ -164,8 +177,12 @@ function render(card, r, steps) {
   if (r.steps && steps.children.length !== r.steps.length) {
     steps.replaceChildren(...r.steps.map((s) => el("li", null, s)));
   }
-  card.append(el("div", "answer", r.answer));
-  if (r.sources && r.sources.length) {
+  const passages = r.passages || [];
+  const boxes = {};   // passage number -> its <details>
+  card.append(answerWithCites(r.answer, passages.length, boxes));
+  if (passages.length) {
+    card.append(sourcesBox(passages, boxes));
+  } else if (r.sources && r.sources.length) {
     const s = el("div", "sources");
     s.append(el("span", null, "Sources"));
     r.sources.forEach((x) => s.append(el("span", null, x)));
@@ -174,6 +191,65 @@ function render(card, r, steps) {
   (r.flags || []).forEach((f) => card.append(el("div", "flag", f)));
   if (r.usage_line) card.append(el("div", "usage", r.usage_line));
   if (r.id && ratings) card.append(rateBar(r.id));
+}
+
+// The answer with each [n] or [n, m] as a link that opens passage n below; a number with no passage is struck out.
+function answerWithCites(text, count, boxes) {
+  const div = el("div", "answer");
+  const re = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
+  let last = 0, m;
+  while ((m = re.exec(text)) !== null) {
+    div.append(text.slice(last, m.index), "[");
+    m[1].split(",").map((x) => parseInt(x, 10)).forEach((n, i) => {
+      if (i) div.append(", ");
+      const ok = n >= 1 && n <= count;
+      const b = el(ok ? "button" : "span", ok ? "cite" : "cite missing", String(n));
+      if (ok) {
+        b.type = "button";
+        b.title = `show passage ${n}`;
+        b.addEventListener("click", () => openPassage(boxes[n]));
+      } else {
+        b.title = `there is no passage ${n}: the model read ${count}`;
+      }
+      div.append(b);
+    });
+    div.append("]");
+    last = re.lastIndex;
+  }
+  div.append(text.slice(last));
+  return div;
+}
+
+function openPassage(d) {
+  if (!d) return;
+  const outer = d.parentElement.closest("details");
+  if (outer) outer.open = true;
+  d.open = true;
+  d.classList.remove("flash"); void d.offsetWidth; d.classList.add("flash");
+  d.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+// Cited passages first, each opening to the text the answer model read; the rest under "other passages".
+function sourcesBox(passages, boxes) {
+  const s = el("div", "sources");
+  const item = (p) => {
+    const d = el("details");
+    const sum = el("summary");
+    sum.append(el("span", "n", `[${p.n}]`), ` ${p.title}`);
+    d.append(sum, el("div", "passage", p.text || "(text not available)"));
+    boxes[p.n] = d;
+    return d;
+  };
+  const cited = passages.filter((p) => p.cited), rest = passages.filter((p) => !p.cited);
+  s.append(el("span", null, cited.length ? "Sources (click to read the passage)" : "Passages read (none cited)"));
+  (cited.length ? cited : rest).forEach((p) => s.append(item(p)));
+  if (cited.length && rest.length) {
+    const others = el("details", "others");
+    others.append(el("summary", null, `${rest.length} other passage${rest.length > 1 ? "s" : ""} the model read`));
+    rest.forEach((p) => others.append(item(p)));
+    s.append(others);
+  }
+  return s;
 }
 
 // Quick ratings under an answer. Every change saves the whole rating (the server keeps the latest per answer);

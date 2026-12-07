@@ -140,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
         rid = uuid.uuid4().hex
         self._remember(rid, {
             "id": rid, "chat": chat_id, "turn": turn, "asked": question[:MAX_QUESTION_CHARS],
-            **{k: r[k] for k in ("question", "answer", "sources", "flags", "steps", "trace", "usage")},
+            **{k: r[k] for k in ("question", "answer", "sources", "passages", "flags", "steps", "trace", "usage")},
             "model": self.notes.cfg["llm_model"], "router": self.router,
             "prompt_version": self.notes.cfg.get("prompt_version", ""), "commit": self.commit})
         emit({"done": {**r, "id": rid, "usage_line": chat.usage_line(r["usage"]),

@@ -173,6 +173,7 @@ def test_ask_notes_maps_citations_to_notes(server, monkeypatch):
     assert r["citation_check"] == "passed"
     assert r["sources"][0] == {"passage": 1, "note_id": "Fitness/Gym log.md", "title": "Gym log", "cited": True}
     assert r["sources"][1]["cited"] is False
+    assert "passages" not in r   # passage text is for the local web page and chat only
 
 
 def test_ask_notes_reports_refused_model(server, monkeypatch):

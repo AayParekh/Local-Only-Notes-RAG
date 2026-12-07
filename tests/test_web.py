@@ -58,6 +58,7 @@ def test_ask_runs_the_pipeline(server, notes):  # noqa: F811
     assert r["steps"][0] == 'route: date rule: "april 2" -> 2026-04-02'
     assert r["steps"][1].startswith("search: notes dated 2026-04-02")
     assert notes.seen[-1] == ["Daily/2026-04-02.md"] and r["summary"].startswith("1 question")
+    assert r["passages"] == [{"n": 1, "title": r["passages"][0]["title"], "cited": True, "text": "p1"}]
 
 
 def test_refuses_other_hosts_origins_and_non_json(server):

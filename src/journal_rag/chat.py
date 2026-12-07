@@ -239,13 +239,14 @@ WHEN_LISTED = 10
 
 
 def reply(notes, question, router_model, today=None, on_step=None, history=None):
-    """One question, answered: {"steps": [step lines], "answer": text, "sources": ["[n] title"], "flags": [warnings],
+    """One question, answered: {"steps": [step lines], "answer": text, "sources": ["[n] title"], "passages": every
+    passage the answer model read, [{"n", "title", "cited", "text"}], "flags": [warnings],
     "usage": router and answer tokens, and seconds, "question": the question as answered (rewritten if a follow-up)}.
     on_step(line) is called as each step happens (the web page shows them live). history: earlier turns of this
     conversation, [{"q", "a"}], oldest first. The terminal (respond) and the web page (web.py) show the result."""
     today = today or date.today()
     t0 = time.perf_counter()
-    out = {"steps": [], "answer": "", "sources": [], "flags": [],
+    out = {"steps": [], "answer": "", "sources": [], "passages": [], "flags": [],
            "usage": {"router_prompt": 0, "router_reply": 0, "prompt": 0, "reply": 0}}
     # KB:PRIVACY trace holds kinds, counts and booleans only, never text: feedback.py exports it for failure analysis.
     trace = out["trace"] = {"follow_up": "none", "route": "", "dated": False, "answer_runs": 0, "passages": 0,
@@ -377,6 +378,10 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
             out["answer"] = a["answer"] + extra
             cited = [x for x in a["sources"] if x["cited"]] or a["sources"]
             out["sources"] = [f"[{x['passage']}] {x['title']}" for x in cited]
+            texts = a.get("passages", [])
+            out["passages"] = [{"n": x["passage"], "title": x["title"], "cited": x["cited"],
+                                "text": texts[x["passage"] - 1] if x["passage"] <= len(texts) else ""}
+                               for x in a["sources"]]
             if a["citation_check"] == "flagged":
                 out["flags"].append("citation check flagged: " + "; ".join(a["problems"]))
             if a["warning"]:
