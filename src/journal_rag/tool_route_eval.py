@@ -27,7 +27,8 @@ from journal_rag.vault import FolderSource
 
 PREFIX = "notes_"   # oterm prefixes each tool with its server's name
 DEFAULT_RUNS = ["lfm3:1.7b", "gemma4:e4b"]
-# KB:DECISION (2026-12-06) results with ask_notes + mentions_by_date offered (the server's default): gemma4:e4b 44/44
+# KB:DECISION (2026-12-06) after the "never answer before calling a tool" line, with 8 fact questions added: e4b
+# 49/52 ("How much do I weigh?" still answered without a tool). Before that, results with ask_notes + mentions_by_date offered (the server's default): gemma4:e4b 44/44
 # (after instruction fixes drawn from these same questions, so flattering), lfm3:1.7b 38/44 (first time 1/4). With all
 # four tools: e4b 35/44, lfm3 26/44. lfm3 with thinking 28/44 at 8.9 s median; qwen2.5:1.5b 3/44 (rarely calls a tool).
 
@@ -61,6 +62,14 @@ QUESTIONS = [
     ("plain", "What did I think of the movie Arrival?", [ALL]),
     ("plain", "What did I buy at the farmers market?", [ALL]),
     ("plain", "Why did I decide to stop drinking coffee?", [ALL]),
+    ("fact", "When was Maya's birthday?", [ALL]),
+    ("fact", "What is my best squat?", [ALL]),
+    ("fact", "Who is Leo?", [ALL]),
+    ("fact", "Did I ever go to Lisbon?", [ALL]),
+    ("fact", "What's my favourite pasta recipe?", [ALL]),
+    ("fact", "How much do I weigh?", [ALL]),
+    ("fact", "What is my bench press PR?", [ALL]),
+    ("fact", "Where does Maya work?", [ALL]),
     ("event", "What happened on Maya's birthday?", [ALL]),
     ("event", "What happened at Sam's birthday party?", [ALL]),
     ("event", "What did we do on the trip to Lisbon?", [ALL]),
@@ -95,8 +104,9 @@ QUESTIONS = [
     ("count", "List every time I saw Sam.", [count("Sam")]),
     ("count", "How many times did I mention Maya?", [count("Maya")]),
     ("count", "On which days did I go running?", [count("running")]),
-    ("passages", "Show me the passages where I wrote about anxiety.", [SEARCH]),
-    ("passages", "Quote exactly what I wrote about the bookshelf project.", [SEARCH]),
+    # search_notes when offered (--tools all); with the chat's default tools, ask_notes is right too
+    ("passages", "Show me the passages where I wrote about anxiety.", [SEARCH, ALL]),
+    ("passages", "Quote exactly what I wrote about the bookshelf project.", [SEARCH, ALL]),
 ]
 
 

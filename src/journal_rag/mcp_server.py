@@ -106,6 +106,8 @@ class Answer(TypedDict):
     warning: str
 
 
+# KB:GOTCHA (2026-12-06) "If nothing relevant comes back, say the notes do not cover it" let e4b skip the tool and say
+# so at once for fact-like questions ("When was Sam's birthday?"): 5/16 held-out questions called a tool; 16/16 now.
 # KB:GOTCHA oterm (pydantic-ai, include_instructions off) never shows these to its model; they are copied into
 # ollama/gemma4-notes.Modelfile as SYSTEM (a test keeps them equal). Change both, then re-run `ollama create`.
 INSTRUCTIONS = """\
@@ -132,7 +134,9 @@ Never answer those from general knowledge, even when a name is familiar (a museu
 - search_notes (if offered): when the user asks to see passages or quotes, or ask_notes found nothing and the user
   asks to look harder. It returns ranked passages; read_note gives a whole note by its note_id.
 Dates: give each note's date exactly as its `date` field, title or scope says; never work a date out from the text.
-Answer only from what the tools return. If nothing relevant comes back, say the notes do not seem to cover it.
+Never answer before calling a tool: you cannot know what the notes hold until you look, even for a question
+that sounds like a plain fact ("When is Sam's birthday?", "What is my best squat?", "Who is Leo?"). Answer only
+from what the tools return; say the notes do not seem to cover it only after a tool returned nothing relevant.
 Never claim a note says something it does not; quote it when exactness matters. If a result has a warning, tell the
 user the notes may be out of date."""
 
