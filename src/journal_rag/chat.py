@@ -139,52 +139,68 @@ def route(question, today, router_model):
 
 
 # ---- the loop ------------------------------------------------------------------------------------------------------
-def respond(notes, question, router_model, today=None, steps=True):
-    """(the reply to one question as printable text, usage). usage: router and answer tokens, and seconds."""
+def reply(notes, question, router_model, today=None):
+    """One question, answered: {"steps": [step lines], "answer": text, "sources": ["[n] title"], "flags": [warnings],
+    "usage": router and answer tokens, and seconds}. The terminal (respond) and the web page (web.py) show it."""
     today = today or date.today()
     t0 = time.perf_counter()
     r, why, router_tokens = route(question, today, router_model)
-    usage = {"router_prompt": router_tokens[0], "router_reply": router_tokens[1], "prompt": 0, "reply": 0}
-    lines = [f"▸ route: {why}"]
+    out = {"steps": [f"route: {why}"], "answer": "", "sources": [], "flags": [],
+           "usage": {"router_prompt": router_tokens[0], "router_reply": router_tokens[1], "prompt": 0, "reply": 0}}
     with notes.lock:
         stats = notes.refresh()
         warn = mcp_server.warning(stats)
         if r[0] == "count":
             match, total, others, picks = notes.mentions(r[1], False, mcp_server.MAX_K)
             if match == "similar meaning":
-                lines.append(f"No note mentions {r[1]!r}.")
+                out["answer"] = f"No note mentions {r[1]!r}."
             else:
                 c = notes.vault.chunks
                 dates = [c.at[i, "date"] or "undated" for i, _ in picks]
                 more = f" (newest {len(picks)} shown)" if total > len(picks) else ""
-                lines.append(f"{total} notes mention {r[1]!r}{more}:\n  " + ", ".join(dates)
-                             + (f"\n  ({others} more mention only some of the words)" if others else ""))
+                out["answer"] = (f"{total} notes mention {r[1]!r}{more}:\n  " + ", ".join(dates)
+                                 + (f"\n  ({others} more mention only some of the words)" if others else ""))
             if warn:
-                lines.append(f"  ! {warn}")
+                out["flags"].append(warn)
         else:
             span = r[1:] if r[0] == "day" else None
             target = r[1] if r[0] in ("last", "first") else ""
             a = notes.answer(question, span, target, r[0] == "first", warn)
-            usage.update(prompt=a["prompt_tokens"], reply=a["reply_tokens"])
-            lines.append(f"▸ search: {a['scope']}")
+            out["usage"].update(prompt=a["prompt_tokens"], reply=a["reply_tokens"])
+            out["steps"].append(f"search: {a['scope']}")
             if a["prompt_tokens"]:
-                lines.append(f"▸ answer: {notes.cfg['llm_model']}, {len(a['sources'])} passages, citation check "
-                             f"{a['citation_check']}, {a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} reply tokens")
-            lines.append(a["answer"])
+                out["steps"].append(f"answer: {notes.cfg['llm_model']}, {len(a['sources'])} passages, citation check "
+                                    f"{a['citation_check']}, {a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} "
+                                    f"reply tokens")
+            out["answer"] = a["answer"]
             cited = [x for x in a["sources"] if x["cited"]] or a["sources"]
-            if cited:
-                lines.append("  sources: " + "; ".join(f"[{x['passage']}] {x['title']}" for x in cited))
+            out["sources"] = [f"[{x['passage']}] {x['title']}" for x in cited]
             if a["citation_check"] == "flagged":
-                lines.append("  ! citation check flagged: " + "; ".join(a["problems"]))
+                out["flags"].append("citation check flagged: " + "; ".join(a["problems"]))
             if a["warning"]:
-                lines.append(f"  ! {a['warning']}")
-    usage["seconds"] = time.perf_counter() - t0
-    if usage["router_prompt"] or usage["prompt"]:
-        lines.append(f"  ({usage['seconds']:.1f} s; {usage['router_prompt'] + usage['prompt']:,} prompt + "
-                     f"{usage['router_reply'] + usage['reply']:,} reply tokens, all local)")
-    if not steps:
-        lines = [x for x in lines if not x.startswith("▸")]
-    return "\n".join(lines), usage
+                out["flags"].append(a["warning"])
+    out["usage"]["seconds"] = time.perf_counter() - t0
+    return out
+
+
+def usage_line(u):
+    if not (u["router_prompt"] or u["prompt"]):
+        return ""
+    return (f"{u['seconds']:.1f} s; {u['router_prompt'] + u['prompt']:,} prompt + "
+            f"{u['router_reply'] + u['reply']:,} reply tokens, all local")
+
+
+def respond(notes, question, router_model, today=None, steps=True):
+    """(the reply to one question as printable text, usage)."""
+    r = reply(notes, question, router_model, today)
+    lines = [f"▸ {x}" for x in r["steps"]] if steps else []
+    lines.append(r["answer"])
+    if r["sources"]:
+        lines.append("  sources: " + "; ".join(r["sources"]))
+    lines += [f"  ! {x}" for x in r["flags"]]
+    if usage_line(r["usage"]):
+        lines.append(f"  ({usage_line(r['usage'])})")
+    return "\n".join(lines), r["usage"]
 
 
 # KB:LIMIT (2026-12-06) the electricity estimate is assumed, not measured: an Apple-silicon laptop's package power
@@ -207,8 +223,8 @@ def cost_summary(usages):
             f"(assumed {WATTS} W, ${USD_PER_KWH}/kWh); API cost $0 (all local).")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def add_source_args(ap):
+    """The options chat.py and web.py share: which notes, where the index is, which models."""
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--notes-dir", default=os.environ.get("NOTES_DIR"), help="folder of .md notes (or NOTES_DIR)")
     src.add_argument("--dayone", nargs="?", const="app", metavar="CLI", help="Day One's entries, through its MCP")
@@ -216,10 +232,10 @@ def main():
     ap.add_argument("--answer-model", help="Ollama model for answers (default: config.yaml llm_model)")
     ap.add_argument("--router-model", help="Ollama model that names the target of last/first/how-often questions "
                                            "(default: the answer model, so one copy is loaded)")
-    ap.add_argument("-q", "--question", help="ask one question and exit")
-    ap.add_argument("--quiet", action="store_true", help="hide the ▸ step lines (route, search, answer model)")
-    args = ap.parse_args()
 
+
+def open_notes(ap, args):
+    """(Notes, router model, refresh counts) for the parsed options; the index is brought up to date."""
     if args.dayone:
         from journal_rag.dayone import APP_CLI, DayOneSource
         source = DayOneSource(APP_CLI if args.dayone == "app" else args.dayone)
@@ -238,12 +254,21 @@ def main():
     check_local(cfg["llm_model"])
     check_local(router)
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-
     mcp_server.LOG = False   # the server's progress lines (counts, timings) would interleave with the replies
     notes = Notes(source, index_dir, cfg)
     stats = notes.vault.refresh()   # a source that cannot be read keeps the saved index (stats["stale"])
     print(f"{stats['notes']} notes indexed" + (f" (not re-read: {stats['stale']})" if stats.get("stale") else "")
           + f"; answers by {cfg['llm_model']}. Today is {date.today():%A, %Y-%m-%d}.", file=sys.stderr)
+    return notes, router, stats
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_source_args(ap)
+    ap.add_argument("-q", "--question", help="ask one question and exit")
+    ap.add_argument("--quiet", action="store_true", help="hide the ▸ step lines (route, search, answer model)")
+    args = ap.parse_args()
+    notes, router, _ = open_notes(ap, args)
 
     usages = []
 

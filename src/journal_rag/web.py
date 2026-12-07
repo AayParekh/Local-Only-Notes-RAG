@@ -1,0 +1,121 @@
+"""web.py - a chat page for your notes on this computer only; the same pipeline and steps as chat.py (spec §5.10).
+
+    uv run python -m journal_rag.web --dayone                 # opens http://127.0.0.1:8765 in the browser
+    uv run python -m journal_rag.web --notes-dir ~/Notes --port 8800 --no-browser
+
+Every question runs the locked pipeline exactly as in the terminal chat (chat.reply): the route step (date rules,
+or a schema-forced model for last/first/how-often), the search, the answer and the citation check. The page shows
+each answer with its steps, sources and tokens, and the session's cost per question.
+
+Privacy: the server listens on 127.0.0.1 only and answers only requests addressed to it (Host and Origin checked,
+questions only as JSON), so another web page open in the browser cannot ask it questions. The page loads nothing
+from the internet. Nothing is logged; the conversation lives in the browser tab and is gone when it is closed.
+"""
+import argparse
+from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import sys
+import webbrowser
+
+from journal_rag import chat, mcp_server
+from journal_rag.mcp_server import AnswerFailed
+
+HOST = "127.0.0.1"
+PAGE = Path(__file__).with_name("web_page.html")
+MAX_QUESTION_CHARS = 2000
+
+
+class Handler(BaseHTTPRequestHandler):
+    notes = router = None
+    info = {}
+    usages = []
+    port = 0
+
+    def log_message(self, *args):
+        # KB:PRIVACY no request log: the default prints every request line to stderr
+        pass
+
+    def _allowed(self):
+        # KB:PRIVACY (§2) DNS rebinding and cross-site requests: only Host 127.0.0.1/localhost:<port> is served, and
+        # a request from another page (its Origin) is refused. Questions must be JSON, which a plain cross-site form
+        # cannot send without a preflight this server never approves.
+        names = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host", "") in names and (origin is None or origin in {f"http://{n}" for n in names})
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                         "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj))
+
+    def do_GET(self):
+        if not self._allowed():
+            return self._json(403, {"error": "forbidden"})
+        if self.path == "/":
+            return self._send(200, PAGE.read_bytes(), "text/html")
+        if self.path == "/info":
+            return self._json(200, {**self.info, "summary": chat.cost_summary(self.usages)})
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._allowed():
+            return self._json(403, {"error": "forbidden"})
+        if self.path != "/ask":
+            return self._json(404, {"error": "not found"})
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            return self._json(415, {"error": "send JSON"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            question = str(json.loads(self.rfile.read(min(length, 16_000)))["question"]).strip()
+        except (ValueError, KeyError, TypeError):
+            return self._json(400, {"error": "send {\"question\": \"...\"}"})
+        if not question:
+            return self._json(400, {"error": "empty question"})
+        try:
+            r = chat.reply(self.notes, question[:MAX_QUESTION_CHARS], self.router)
+        except (AnswerFailed, mcp_server.ToolError) as e:
+            return self._json(200, {"error": str(e)})
+        self.usages.append(r["usage"])
+        self._json(200, {**r, "usage_line": chat.usage_line(r["usage"]), "summary": chat.cost_summary(self.usages)})
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    chat.add_source_args(ap)
+    ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765)")
+    ap.add_argument("--no-browser", action="store_true", help="do not open the page in the browser")
+    args = ap.parse_args()
+    notes, router, stats = chat.open_notes(ap, args)
+    Handler.notes, Handler.router, Handler.port = notes, router, args.port
+    Handler.info = {"notes": stats["notes"], "model": notes.cfg["llm_model"], "router": router,
+                    "today": f"{date.today():%A, %Y-%m-%d}", "stale": stats.get("stale", "")}
+    server = ThreadingHTTPServer((HOST, args.port), Handler)
+    url = f"http://{HOST}:{args.port}/"
+    print(f"Open {url} (this computer only). Ctrl-C to stop.", file=sys.stderr)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        if Handler.usages:
+            print("\n" + chat.cost_summary(Handler.usages), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

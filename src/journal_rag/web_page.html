@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes</title>
+<style>
+  :root {
+    --bg: #faf9f7; --panel: #ffffff; --ink: #1f1d1a; --muted: #6b665f; --line: #e6e2dc;
+    --accent: #2f5d50; --accent-ink: #ffffff; --you: #eef3f1; --warn: #8a5a00; --warn-bg: #fff6e0;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161514; --panel: #1f1e1c; --ink: #ece9e4; --muted: #a29d95; --line: #34322e;
+      --accent: #7fb8a6; --accent-ink: #10201b; --you: #23302c; --warn: #f0c46a; --warn-bg: #2e2613;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI",
+         system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline;
+           gap: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  main { flex: 1; overflow-y: auto; }
+  .thread { max-width: 760px; margin: 0 auto; padding: 24px 20px 12px; }
+  .empty { color: var(--muted); text-align: center; margin-top: 18vh; }
+  .empty p { margin: 6px 0; }
+  .empty .examples { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .empty button { font: inherit; font-size: 14px; color: var(--ink); background: var(--panel);
+                  border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+  .empty button:hover { border-color: var(--accent); }
+  .q { background: var(--you); border-radius: 14px; padding: 10px 14px; margin: 22px 0 10px auto;
+       width: fit-content; max-width: 85%; white-space: pre-wrap; }
+  .a { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .steps { font-family: var(--mono); font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+  .steps summary { cursor: pointer; user-select: none; }
+  .steps ol { list-style: none; margin: 6px 0 0; padding: 0; }
+  .steps li { padding-left: 1.2em; text-indent: -1.2em; margin: 2px 0; overflow-wrap: anywhere; }
+  .steps li::before { content: "▸ "; color: var(--accent); }
+  .answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sources { margin-top: 10px; font-size: 13.5px; color: var(--muted); }
+  .sources span { display: block; }
+  .flag { margin-top: 10px; font-size: 13.5px; color: var(--warn); background: var(--warn-bg);
+          border-radius: 8px; padding: 6px 10px; }
+  .usage { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .pending { color: var(--muted); font-style: italic; }
+  .error { color: var(--warn); }
+  footer { border-top: 1px solid var(--line); background: var(--bg); }
+  form { max-width: 760px; margin: 0 auto; padding: 12px 20px 6px; display: flex; gap: 10px; }
+  textarea { flex: 1; resize: none; font: inherit; color: var(--ink); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-height: 46px;
+             max-height: 180px; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  form button { font: inherit; font-weight: 600; background: var(--accent); color: var(--accent-ink); border: 0;
+                border-radius: 12px; padding: 0 18px; cursor: pointer; }
+  form button:disabled { opacity: .5; cursor: default; }
+  .cost { max-width: 760px; margin: 0 auto; padding: 0 20px 12px; font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Notes</h1>
+  <span class="meta" id="meta">loading…</span>
+</header>
+<main id="scroll">
+  <div class="thread" id="thread">
+    <div class="empty" id="empty">
+      <p>Ask about your notes. Every question searches them; nothing leaves this computer.</p>
+      <p>Dates work too: “on March 15”, “this past week”, “the last time I saw …”.</p>
+      <div class="examples">
+        <button type="button">What happened this past week?</button>
+        <button type="button">What did I do yesterday?</button>
+        <button type="button">How often did I go running?</button>
+      </div>
+    </div>
+  </div>
+</main>
+<footer>
+  <form id="form">
+    <textarea id="q" rows="1" placeholder="Ask a question…  (Enter to send, Shift+Enter for a new line)"
+              autofocus></textarea>
+    <button id="send" type="submit">Ask</button>
+  </form>
+  <div class="cost" id="cost"></div>
+</footer>
+<script>
+// Every piece of text from the server goes in with textContent, never innerHTML: note text is shown, never run.
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const thread = $("thread"), q = $("q"), send = $("send"), scroll = $("scroll");
+
+fetch("/info").then((r) => r.json()).then((i) => {
+  $("meta").textContent = `${i.notes} notes · answers by ${i.model} · ${i.today}` +
+    (i.stale ? " · not re-read, may be out of date" : "");
+  $("cost").textContent = i.summary || "";
+}).catch(() => { $("meta").textContent = "server not reachable"; });
+
+function grow() { q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 180) + "px"; }
+q.addEventListener("input", grow);
+q.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
+});
+document.querySelectorAll(".examples button").forEach((b) =>
+  b.addEventListener("click", () => { q.value = b.textContent; grow(); $("form").requestSubmit(); }));
+
+function render(card, r) {
+  card.replaceChildren();
+  if (r.error) { card.append(el("div", "error", r.error)); return; }
+  if (r.steps && r.steps.length) {
+    const d = el("details", "steps");
+    d.open = true;
+    d.append(el("summary", null, "steps"));
+    const ol = el("ol");
+    r.steps.forEach((s) => ol.append(el("li", null, s)));
+    d.append(ol);
+    card.append(d);
+  }
+  card.append(el("div", "answer", r.answer));
+  if (r.sources && r.sources.length) {
+    const s = el("div", "sources");
+    s.append(el("span", null, "Sources"));
+    r.sources.forEach((x) => s.append(el("span", null, x)));
+    card.append(s);
+  }
+  (r.flags || []).forEach((f) => card.append(el("div", "flag", f)));
+  if (r.usage_line) card.append(el("div", "usage", r.usage_line));
+}
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = q.value.trim();
+  if (!question || send.disabled) return;
+  $("empty")?.remove();
+  thread.append(el("div", "q", question));
+  const card = el("div", "a");
+  const waiting = el("div", "pending", "Searching your notes…");
+  card.append(waiting);
+  thread.append(card);
+  q.value = ""; grow();
+  send.disabled = true;
+  scroll.scrollTop = scroll.scrollHeight;
+  const t0 = Date.now();
+  const tick = setInterval(() => {
+    waiting.textContent = `Searching your notes… ${Math.round((Date.now() - t0) / 1000)} s`;
+  }, 1000);
+  try {
+    const res = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ question }) });
+    const r = await res.json();
+    render(card, res.ok ? r : { error: r.error || `error ${res.status}` });
+    if (r.summary) $("cost").textContent = r.summary;
+  } catch (err) {
+    render(card, { error: "The server stopped. Start it again in the terminal." });
+  } finally {
+    clearInterval(tick);
+    send.disabled = false;
+    q.focus();
+    card.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+});
+</script>
+</body>
+</html>
