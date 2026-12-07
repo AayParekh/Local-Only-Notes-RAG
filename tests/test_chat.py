@@ -35,13 +35,18 @@ def route0(question, today, model):
 @pytest.fixture
 def router(monkeypatch):
     """A fake router model: replies with the JSON it is given; records the prompts it saw."""
-    state = {"reply": {"kind": "none", "target": ""}, "asked": []}
+    state = {"reply": {"kind": "none", "target": ""}, "asked": [], "rewrite": None, "rewrites": []}
 
     class FakeClient:
         def chat(self, model, messages, format=None, **kw):
-            assert format == chat.ROUTE_SCHEMA   # the reply is forced into the schema
-            state["asked"].append(messages[-1]["content"])
-            return SimpleNamespace(message=SimpleNamespace(content=json.dumps(state["reply"])),
+            if format == chat.REWRITE_SCHEMA:   # a follow-up being rewritten
+                state["rewrites"].append(messages[-1]["content"])
+                content = {"standalone": state["rewrite"] or ""}
+            else:
+                assert format == chat.ROUTE_SCHEMA   # the reply is forced into the schema
+                state["asked"].append(messages[-1]["content"])
+                content = state["reply"]
+            return SimpleNamespace(message=SimpleNamespace(content=json.dumps(content)),
                                    prompt_eval_count=300, eval_count=12)
     monkeypatch.setattr(generate, "client", lambda: FakeClient())
     return state
@@ -174,3 +179,28 @@ def test_a_period_also_searches_undated_notes(notes, router):
     text, _ = chat.respond(notes, "Which books did I read in 2025?", "m", WED)
     assert "▸ search: notes dated 2025-01-01 to 2025-12-31, and undated notes" in text
     assert "Reading/Books 2025.md" in notes.seen[-1] and "Daily/2026-04-02.md" not in notes.seen[-1]
+
+
+def test_follow_up_is_rewritten_to_stand_alone(notes, router):
+    history = [{"q": "What did I do on April 2?", "a": "You squatted 100 kg for 3 [1]."}]
+    router["rewrite"] = "How much did I squat on April 2?"
+    r = chat.reply(notes, "how much was that?", "m", WED, history=history)
+    assert r["steps"][0] == 'follow-up: rewritten as "How much did I squat on April 2?"'
+    assert r["steps"][1] == 'route: date rule: "april 2" -> 2026-04-02' and r["question"].startswith("How much")
+    assert "Question: What did I do on April 2?" in router["rewrites"][-1]
+    assert r["usage"]["router_prompt"] == 300 and notes.seen[-1] == ["Daily/2026-04-02.md"]
+    router["rewrite"] = ""   # an empty rewrite keeps the question
+    assert chat.reply(notes, "What is my best squat?", "m", WED, history=history)["steps"][0] == \
+        "follow-up: stands on its own, kept"
+
+
+def test_no_history_no_rewrite_call(notes, router):
+    r = chat.reply(notes, "What is my best squat?", "m", WED, history=[{"q": " ", "a": "x"}, "junk"])
+    assert router["rewrites"] == [] and r["steps"][0].startswith("route:")
+    assert chat.clean_history([{"q": "a" * 2000, "a": "b"}] * 5) == [{"q": "a" * 800, "a": "b"}] * 3
+
+
+def test_memory_carries_the_searched_dates(notes, router):
+    r = chat.reply(notes, "What did I do on April 2?", "m", WED)
+    assert r["memory"].startswith("100 kg for 3 [1]")
+    assert "(searched: notes dated 2026-04-02 (Thursday))" in r["memory"] and "(sources: [1] 2026-04-02)" in r["memory"]

@@ -32,9 +32,10 @@ def request(port, method, path, body=None, headers=None):
     return r.status, r.getheader("Content-Type", ""), data
 
 
-def ask(port, question, **headers):
+def ask(port, question, history=None, **headers):
     h = {"Content-Type": "application/json", **headers}
-    return request(port, "POST", "/ask", json.dumps({"question": question}), h)
+    body = {"question": question, **({"history": history} if history is not None else {})}
+    return request(port, "POST", "/ask", json.dumps(body), h)
 
 
 def test_page_and_info(server):
@@ -64,3 +65,11 @@ def test_refuses_other_hosts_origins_and_non_json(server):
     status, _, _ = request(server, "POST", "/ask", "question=x", {"Content-Type": "text/plain"})
     assert status == 415                                                                # a plain form post
     assert ask(server, "   ")[0] == 400
+
+
+def test_follow_up_through_the_page(server, router):  # noqa: F811
+    router["rewrite"] = "What did I do on April 2?"
+    _, _, body = ask(server, "and that day?", history=[{"q": "When did I squat?", "a": "On 2026-04-02 [1]."}])
+    done = json.loads(body.decode().splitlines()[-1])["done"]
+    assert done["steps"][0] == 'follow-up: rewritten as "What did I do on April 2?"'
+    assert done["question"] == "What did I do on April 2?"

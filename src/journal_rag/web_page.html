@@ -24,6 +24,9 @@
            gap: 14px; flex-wrap: wrap; }
   header h1 { font-size: 17px; margin: 0; font-weight: 600; }
   header .meta { color: var(--muted); font-size: 13px; }
+  header .new { margin-left: auto; font: inherit; font-size: 13px; color: var(--ink); background: var(--panel);
+                border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  header .new:hover { border-color: var(--accent); }
   main { flex: 1; overflow-y: auto; }
   .thread { max-width: 760px; margin: 0 auto; padding: 24px 20px 12px; }
   .empty { color: var(--muted); text-align: center; margin-top: 18vh; }
@@ -64,12 +67,14 @@
 <header>
   <h1>Notes</h1>
   <span class="meta" id="meta">loading…</span>
+  <button type="button" id="new" class="new" title="Forget this conversation and start over">New chat</button>
 </header>
 <main id="scroll">
   <div class="thread" id="thread">
     <div class="empty" id="empty">
       <p>Ask about your notes. Every question searches them; nothing leaves this computer.</p>
       <p>Dates work too: “on March 15”, “this past week”, “the last time I saw …”.</p>
+      <p>Follow-ups use this conversation; “New chat” or a new tab starts over.</p>
       <div class="examples">
         <button type="button">What happened this past week?</button>
         <button type="button">What did I do yesterday?</button>
@@ -96,6 +101,18 @@ const el = (tag, cls, text) => {
   return e;
 };
 const thread = $("thread"), q = $("q"), send = $("send"), scroll = $("scroll");
+// This tab's conversation, sent with each question so follow-ups can be rewritten to stand alone. It lives only in
+// this tab: closing it, or New chat, forgets it.
+let history = [];
+const emptyState = $("empty").cloneNode(true);
+$("new").addEventListener("click", () => {
+  if (send.disabled) return;
+  history = [];
+  const fresh = emptyState.cloneNode(true);
+  thread.replaceChildren(fresh);
+  fresh.querySelectorAll(".examples button").forEach(wireExample);
+  q.focus();
+});
 
 fetch("/info").then((r) => r.json()).then((i) => {
   $("meta").textContent = `${i.notes} notes · answers by ${i.model} · ${i.today}` +
@@ -108,8 +125,10 @@ q.addEventListener("input", grow);
 q.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
 });
-document.querySelectorAll(".examples button").forEach((b) =>
-  b.addEventListener("click", () => { q.value = b.textContent; grow(); $("form").requestSubmit(); }));
+function wireExample(b) {
+  b.addEventListener("click", () => { q.value = b.textContent; grow(); $("form").requestSubmit(); });
+}
+document.querySelectorAll(".examples button").forEach(wireExample);
 
 function stepsBox(card) {
   const d = el("details", "steps");
@@ -142,7 +161,7 @@ $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const question = q.value.trim();
   if (!question || send.disabled) return;
-  $("empty")?.remove();
+  thread.querySelector(".empty")?.remove();
   thread.append(el("div", "q", question));
   const card = el("div", "a");
   const waiting = el("div", "pending", "Working…");
@@ -158,7 +177,7 @@ $("form").addEventListener("submit", async (e) => {
   const steps = stepsBox(card);
   try {
     const res = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify({ question }) });
+                                      body: JSON.stringify({ question, history: history.slice(-3) }) });
     if (!res.ok) {
       const r = await res.json().catch(() => ({}));
       render(card, { error: r.error || `error ${res.status}` }, steps);
@@ -181,6 +200,7 @@ $("form").addEventListener("submit", async (e) => {
         if (end) break;
       }
       render(card, done || { error: "The answer was cut off." }, steps);
+      if (done && !done.error) history.push({ q: done.question || question, a: done.memory || done.answer || "" });
       if (done && done.summary) $("cost").textContent = done.summary;
     }
   } catch (err) {

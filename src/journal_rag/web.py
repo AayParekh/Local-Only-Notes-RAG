@@ -7,6 +7,9 @@ Every question runs the locked pipeline exactly as in the terminal chat (chat.re
 or a schema-forced model for last/first/how-often), the search, the answer and the citation check. The page shows
 each answer with its steps, sources and tokens, and the session's cost per question.
 
+Follow-ups: the tab keeps its conversation and sends the last turns with each question (chat.standalone
+rewrites the question to stand alone); "New chat" or a new tab starts over. The server keeps none of it.
+
 Privacy: the server listens on 127.0.0.1 only and answers only requests addressed to it (Host and Origin checked,
 questions only as JSON), so another web page open in the browser cannot ask it questions. The page loads nothing
 from the internet. Nothing is logged; the conversation lives in the browser tab and is gone when it is closed.
@@ -79,8 +82,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(415, {"error": "send JSON"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            question = str(json.loads(self.rfile.read(min(length, 16_000)))["question"]).strip()
-        except (ValueError, KeyError, TypeError):
+            body = json.loads(self.rfile.read(min(length, 64_000)))
+            question = str(body["question"]).strip()
+            history = body.get("history") if isinstance(body.get("history"), list) else []
+        except (ValueError, KeyError, TypeError, AttributeError):
             return self._json(400, {"error": "send {\"question\": \"...\"}"})
         if not question:
             return self._json(400, {"error": "empty question"})
@@ -97,7 +102,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write((json.dumps(obj) + "\n").encode())
             self.wfile.flush()
         try:
-            r = chat.reply(self.notes, question[:MAX_QUESTION_CHARS], self.router, on_step=lambda s: emit({"step": s}))
+            r = chat.reply(self.notes, question[:MAX_QUESTION_CHARS], self.router, on_step=lambda s: emit({"step": s}),
+                           history=history)
         except (AnswerFailed, mcp_server.ToolError) as e:
             return emit({"done": {"error": str(e)}})
         except BrokenPipeError:   # the tab was closed mid-answer

@@ -166,16 +166,64 @@ def route(question, today, router_model):
     return ("all",), why + " -> not used, all notes", tokens
 
 
+# ---- step 0: a follow-up, rewritten to stand alone -----------------------------------------------------------------
+# KB:DECISION (2026-12-06) follow-ups: with earlier turns, a local model rewrites the question to stand alone (who
+# "she" is, which day "that" was) in JSON forced by a schema; routing and the locked pipeline then see only the
+# rewritten question. The rewrite is shown as a step. History stays with the client (the browser tab); the server keeps
+# none, and only the last MAX_TURNS turns, cut to MAX_TURN_CHARS each, are sent.
+MAX_TURNS, MAX_TURN_CHARS = 3, 800
+REWRITE_SCHEMA = {"type": "object", "properties": {"standalone": {"type": "string"}}, "required": ["standalone"]}
+REWRITE_PROMPT = """\
+You rewrite a follow-up question about the user's own journal so that it can be understood on its own.
+Use the earlier questions and answers only to fill in what the follow-up leaves out: who "she", "he" or "they" is,
+which place or event "there", "that" or "it" is. Add a date ONLY if the follow-up points at one ("that day", "the
+day before", "then"), copied exactly as YYYY-MM-DD from the answers; never add a month, season or year otherwise.
+Keep the user's wording otherwise. Do not answer it and do not add anything else from the answers. If the question
+already stands on its own, return it unchanged.
+Reply with JSON: {"standalone": "..."}.
+Example: earlier "When did I last see Sam?" answered "On 2026-05-02, at Riverside Gallery [1]." Follow-up "what did
+we talk about?" -> {"standalone": "What did Sam and I talk about at Riverside Gallery on 2026-05-02?"}
+"""
+
+
+def clean_history(history):
+    """The last MAX_TURNS {"q", "a"} turns, as strings cut to MAX_TURN_CHARS; anything malformed is dropped."""
+    turns = []
+    for t in (history or [])[-MAX_TURNS:]:
+        if isinstance(t, dict) and isinstance(t.get("q"), str) and isinstance(t.get("a"), str) and t["q"].strip():
+            turns.append({"q": t["q"].strip()[:MAX_TURN_CHARS], "a": t["a"].strip()[:MAX_TURN_CHARS]})
+    return turns
+
+
+def standalone(question, history, model):
+    """(the question rewritten to stand alone, router tokens). Unchanged, with no model call, if there is no history."""
+    turns = clean_history(history)
+    if not turns:
+        return question, (0, 0)
+    from journal_rag.generate import client
+    earlier = "\n\n".join(f"Question: {t['q']}\nAnswer: {t['a']}" for t in turns)
+    r = client().chat(model=model, format=REWRITE_SCHEMA, think=False, options={"temperature": 0},
+                      messages=[{"role": "system", "content": REWRITE_PROMPT},
+                                {"role": "user", "content": f"Earlier:\n{earlier}\n\nFollow-up: {question}"}])
+    tokens = (int(getattr(r, "prompt_eval_count", 0) or 0), int(getattr(r, "eval_count", 0) or 0))
+    try:
+        new = str(json.loads(r.message.content or "").get("standalone") or "").strip()
+    except (json.JSONDecodeError, AttributeError):
+        new = ""
+    return (new[:MAX_TURN_CHARS] if new else question), tokens
+
+
 # ---- the loop ------------------------------------------------------------------------------------------------------
 NOT_FOUND = re.compile(r"^\W*NOT FOUND\W*$")
 SECOND_LOOK_NOTES = 4
 WHEN_LISTED = 10
 
 
-def reply(notes, question, router_model, today=None, on_step=None):
+def reply(notes, question, router_model, today=None, on_step=None, history=None):
     """One question, answered: {"steps": [step lines], "answer": text, "sources": ["[n] title"], "flags": [warnings],
-    "usage": router and answer tokens, and seconds}. on_step(line) is called as each step happens (the web page
-    shows them live). The terminal (respond) and the web page (web.py) show the result."""
+    "usage": router and answer tokens, and seconds, "question": the question as answered (rewritten if a follow-up)}.
+    on_step(line) is called as each step happens (the web page shows them live). history: earlier turns of this
+    conversation, [{"q", "a"}], oldest first. The terminal (respond) and the web page (web.py) show the result."""
     today = today or date.today()
     t0 = time.perf_counter()
     out = {"steps": [], "answer": "", "sources": [], "flags": [],
@@ -186,8 +234,15 @@ def reply(notes, question, router_model, today=None, on_step=None):
         if on_step:
             on_step(line)
 
+    if clean_history(history):
+        asked = question
+        question, tokens = standalone(question, history, router_model)
+        out["usage"].update(router_prompt=tokens[0], router_reply=tokens[1])
+        step(f"follow-up: rewritten as \"{question}\"" if question != asked else "follow-up: stands on its own, kept")
+    out["question"] = question
     r, why, router_tokens = route(question, today, router_model)
-    out["usage"].update(router_prompt=router_tokens[0], router_reply=router_tokens[1])
+    out["usage"]["router_prompt"] += router_tokens[0]
+    out["usage"]["router_reply"] += router_tokens[1]
     step(f"route: {why}")
     model = notes.cfg["llm_model"]
 
@@ -261,6 +316,11 @@ def reply(notes, question, router_model, today=None, on_step=None):
                 out["flags"].append("citation check flagged: " + "; ".join(a["problems"]))
             if a["warning"]:
                 out["flags"].append(a["warning"])
+    # what this turn leaves for a follow-up's rewrite: the answer and the notes it came from, with their dates
+    # (an answer often has no date of its own; without this the rewrite once made up a year)
+    searched = [x.removeprefix("search: ").split("; writing with")[0] for x in out["steps"] if x.startswith("search: ")]
+    out["memory"] = out["answer"] + "".join(f"\n(searched: {x})" for x in searched) + \
+        (f"\n(sources: {'; '.join(out['sources'])})" if out["sources"] else "")
     out["usage"]["seconds"] = time.perf_counter() - t0
     return out
 
@@ -272,9 +332,14 @@ def usage_line(u):
             f"{u['router_reply'] + u['reply']:,} reply tokens, all local")
 
 
-def respond(notes, question, router_model, today=None, steps=True):
+def respond(notes, question, router_model, today=None, steps=True, history=None):
     """(the reply to one question as printable text, usage)."""
-    r = reply(notes, question, router_model, today)
+    r = reply(notes, question, router_model, today, history=history)
+    return format_reply(r, steps), r["usage"]
+
+
+def format_reply(r, steps=True):
+    """A reply (chat.reply) as terminal text."""
     lines = [f"▸ {x}" for x in r["steps"]] if steps else []
     lines.append(r["answer"])
     if r["sources"]:
@@ -282,7 +347,7 @@ def respond(notes, question, router_model, today=None, steps=True):
     lines += [f"  ! {x}" for x in r["flags"]]
     if usage_line(r["usage"]):
         lines.append(f"  ({usage_line(r['usage'])})")
-    return "\n".join(lines), r["usage"]
+    return "\n".join(lines)
 
 
 # KB:LIMIT (2026-12-06) the electricity estimate is assumed, not measured: an Apple-silicon laptop's package power
@@ -352,16 +417,17 @@ def main():
     args = ap.parse_args()
     notes, router, _ = open_notes(ap, args)
 
-    usages = []
+    usages, history = [], []
 
     def ask(q):
         try:
-            text, usage = respond(notes, q, router, steps=not args.quiet)
+            r = reply(notes, q, router, history=history)
         except (AnswerFailed, mcp_server.ToolError) as e:
             print(f"! {e}", flush=True)
             return
-        usages.append(usage)
-        print(text, flush=True)
+        usages.append(r["usage"])
+        history.append({"q": r["question"], "a": r["memory"]})
+        print(format_reply(r, steps=not args.quiet), flush=True)
 
     if args.question:
         ask(args.question)
@@ -370,7 +436,8 @@ def main():
             import readline  # noqa: F401  (arrow keys and history for input())
         except ImportError:
             pass
-        print("Ask a question (empty line or Ctrl-D to quit).", file=sys.stderr)
+        print("Ask a question; follow-ups use the conversation so far. /new starts over; an empty line or Ctrl-D "
+              "quits.", file=sys.stderr)
         while True:
             try:
                 q = input("\n> ").strip()
@@ -379,6 +446,10 @@ def main():
                 break
             if not q or q.lower() in ("quit", "exit"):
                 break
+            if q.lower() == "/new":
+                history.clear()
+                print("(new conversation)", file=sys.stderr)
+                continue
             ask(q)
     if usages:
         print("\n" + cost_summary(usages), file=sys.stderr)
