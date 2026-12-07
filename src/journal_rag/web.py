@@ -10,24 +10,36 @@ each answer with its steps, sources and tokens, and the session's cost per quest
 Follow-ups: the tab keeps its conversation and sends the last turns with each question (chat.standalone
 rewrites the question to stand alone); "New chat" or a new tab starts over. The server keeps none of it.
 
+Feedback: each answer has quick ratings (answer, citations, a reason, a private note). A rating is the only thing
+written to disk: the rated answer with its question, steps and trace, appended to <index dir>/feedback.jsonl (owner
+only). `python -m journal_rag.feedback` summarises it and writes a text-free export for failure analysis.
+
 Privacy: the server listens on 127.0.0.1 only and answers only requests addressed to it (Host and Origin checked,
 questions only as JSON), so another web page open in the browser cannot ask it questions. The page loads nothing
-from the internet. Nothing is logged; the conversation lives in the browser tab and is gone when it is closed.
+from the internet. Unrated answers are not logged; the conversation lives in the browser tab and is gone when it is
+closed (the server holds the last answers in memory only, so a rating can be saved).
 """
 import argparse
-from datetime import date
+from collections import OrderedDict
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import sys
+import threading
+import uuid
 import webbrowser
 
-from journal_rag import chat, mcp_server
+from journal_rag import chat, feedback, mcp_server
+from journal_rag.config import git_commit
 from journal_rag.mcp_server import AnswerFailed
 
 HOST = "127.0.0.1"
 PAGE = Path(__file__).with_name("web_page.html")
 MAX_QUESTION_CHARS = 2000
+KEEP_REPLIES = 200   # answers held in memory so they can still be rated; older ones can no longer be
+CHAT_ID = re.compile(r"^[0-9a-f]{8,32}$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -35,6 +47,10 @@ class Handler(BaseHTTPRequestHandler):
     info = {}
     usages = []
     port = 0
+    index_dir = None
+    commit = ""
+    replies = OrderedDict()   # answer id -> the record a rating saves
+    replies_lock = threading.Lock()
 
     def log_message(self, *args):
         # KB:PRIVACY no request log: the default prints every request line to stderr
@@ -70,21 +86,33 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             return self._send(200, PAGE.read_bytes(), "text/html")
         if self.path == "/info":
-            return self._json(200, {**self.info, "summary": chat.cost_summary(self.usages)})
+            return self._json(200, {**self.info, "summary": chat.cost_summary(self.usages),
+                                    "ratings": {"answer": feedback.ANSWER, "citations": feedback.CITATIONS,
+                                                "reason": feedback.REASONS}})
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
         if not self._allowed():
             return self._json(403, {"error": "forbidden"})
-        if self.path != "/ask":
+        if self.path not in ("/ask", "/feedback"):
             return self._json(404, {"error": "not found"})
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return self._json(415, {"error": "send JSON"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(min(length, 64_000)))
+            if not isinstance(body, dict):
+                raise TypeError
+        except (ValueError, TypeError):
+            return self._json(400, {"error": "send a JSON object"})
+        if self.path == "/feedback":
+            return self._feedback(body)
+        try:
             question = str(body["question"]).strip()
             history = body.get("history") if isinstance(body.get("history"), list) else []
+            chat_id = str(body.get("chat") or "")
+            chat_id = chat_id if CHAT_ID.match(chat_id) else ""
+            turn = max(0, int(body.get("turn", len(history))))   # the page sends only the last turns as history
         except (ValueError, KeyError, TypeError, AttributeError):
             return self._json(400, {"error": "send {\"question\": \"...\"}"})
         if not question:
@@ -109,7 +137,35 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:   # the tab was closed mid-answer
             return
         self.usages.append(r["usage"])
-        emit({"done": {**r, "usage_line": chat.usage_line(r["usage"]), "summary": chat.cost_summary(self.usages)}})
+        rid = uuid.uuid4().hex
+        self._remember(rid, {
+            "id": rid, "chat": chat_id, "turn": turn, "asked": question[:MAX_QUESTION_CHARS],
+            **{k: r[k] for k in ("question", "answer", "sources", "flags", "steps", "trace", "usage")},
+            "model": self.notes.cfg["llm_model"], "router": self.router,
+            "prompt_version": self.notes.cfg.get("prompt_version", ""), "commit": self.commit})
+        emit({"done": {**r, "id": rid, "usage_line": chat.usage_line(r["usage"]),
+                       "summary": chat.cost_summary(self.usages)}})
+
+    def _remember(self, rid, record):
+        with self.replies_lock:
+            self.replies[rid] = record
+            while len(self.replies) > KEEP_REPLIES:
+                self.replies.popitem(last=False)
+
+    def _feedback(self, body):
+        try:
+            rating = feedback.clean_rating(body)
+        except (ValueError, AttributeError) as e:
+            return self._json(400, {"error": str(e)})
+        with self.replies_lock:
+            record = self.replies.get(str(body.get("id", "")))
+            if record is None:
+                return self._json(404, {"error": "this answer is no longer on the server (restarted?); not saved"})
+            # KB:PRIVACY (§2) the record holds question and answer text: it goes only to the owner-only file
+            # beside the index (feedback.append), never to stderr; feedback.py exports it without text.
+            feedback.append(self.index_dir, {**record, "saved_at": datetime.now().isoformat(timespec="seconds"),
+                                             "rating": rating})
+        self._json(200, {"saved": True})
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -119,6 +175,7 @@ def main():
     args = ap.parse_args()
     notes, router, stats = chat.open_notes(ap, args)
     Handler.notes, Handler.router, Handler.port = notes, router, args.port
+    Handler.index_dir, Handler.commit = notes.vault.index_dir, git_commit()   # the code this server runs
     Handler.info = {"notes": stats["notes"], "model": notes.cfg["llm_model"], "router": router,
                     "today": f"{date.today():%A, %Y-%m-%d}", "stale": stats.get("stale", "")}
     server = ThreadingHTTPServer((HOST, args.port), Handler)

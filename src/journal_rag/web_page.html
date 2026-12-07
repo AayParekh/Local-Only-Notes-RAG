@@ -50,6 +50,19 @@
           border-radius: 8px; padding: 6px 10px; }
   .usage { margin-top: 8px; font-size: 12px; color: var(--muted); }
   .pending { color: var(--muted); font-style: italic; }
+  .rate { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12.5px;
+          color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .rate .group { display: inline-flex; align-items: center; gap: 4px; }
+  .rate .label { margin-right: 2px; }
+  .rate button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+                 border-radius: 999px; padding: 2px 9px; cursor: pointer; }
+  .rate button:hover { border-color: var(--accent); }
+  .rate button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .rate select, .rate input { font: inherit; color: var(--ink); background: var(--panel);
+                              border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
+  .rate input { flex: 1 1 180px; min-width: 140px; }
+  .rate .status { min-width: 4em; }
+  .rate .status.bad { color: var(--warn); }
   .error { color: var(--warn); }
   footer { border-top: 1px solid var(--line); background: var(--bg); }
   form { max-width: 760px; margin: 0 auto; padding: 12px 20px 6px; display: flex; gap: 10px; }
@@ -104,10 +117,14 @@ const thread = $("thread"), q = $("q"), send = $("send"), scroll = $("scroll");
 // This tab's conversation, sent with each question so follow-ups can be rewritten to stand alone. It lives only in
 // this tab: closing it, or New chat, forgets it.
 let history = [];
+// ids for the feedback log only: which answers came from one conversation, and in what order
+const newChatId = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
+let chatId = newChatId(), turn = 0, ratings = null;
 const emptyState = $("empty").cloneNode(true);
 $("new").addEventListener("click", () => {
   if (send.disabled) return;
   history = [];
+  chatId = newChatId(); turn = 0;
   const fresh = emptyState.cloneNode(true);
   thread.replaceChildren(fresh);
   fresh.querySelectorAll(".examples button").forEach(wireExample);
@@ -115,6 +132,7 @@ $("new").addEventListener("click", () => {
 });
 
 fetch("/info").then((r) => r.json()).then((i) => {
+  ratings = i.ratings || null;
   $("meta").textContent = `${i.notes} notes · answers by ${i.model} · ${i.today}` +
     (i.stale ? " · not re-read, may be out of date" : "");
   $("cost").textContent = i.summary || "";
@@ -155,6 +173,65 @@ function render(card, r, steps) {
   }
   (r.flags || []).forEach((f) => card.append(el("div", "flag", f)));
   if (r.usage_line) card.append(el("div", "usage", r.usage_line));
+  if (r.id && ratings) card.append(rateBar(r.id));
+}
+
+// Quick ratings under an answer. Every change saves the whole rating (the server keeps the latest per answer);
+// clicking a chosen button again clears it.
+function rateBar(id) {
+  const bar = el("div", "rate");
+  const state = { id, answer: "", citations: "", reason: "", note: "" };
+  const status = el("span", "status");
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      status.className = "status"; status.textContent = "saving…";
+      try {
+        const res = await fetch("/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify(state) });
+        const r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(r.error || `error ${res.status}`);
+        status.textContent = "✓ saved";
+      } catch (err) {
+        status.className = "status bad";
+        status.textContent = err.message.startsWith("Failed") ? "not saved: server stopped" : err.message;
+      }
+    }, 250);
+  };
+  const group = (key, label, options) => {
+    const g = el("span", "group");
+    g.append(el("span", "label", label));
+    const buttons = Object.entries(options).map(([value, text]) => {
+      const b = el("button", null, text);
+      b.type = "button";
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        state[key] = state[key] === value ? "" : value;
+        buttons.forEach((x) => x.setAttribute("aria-pressed", String(x === b && state[key] === value)));
+        save();
+      });
+      return b;
+    });
+    g.append(...buttons);
+    return g;
+  };
+  bar.append(group("answer", "Answer", ratings.answer), group("citations", "Citations", ratings.citations));
+  const why = el("select");
+  why.title = "What went wrong (optional)";
+  why.append(el("option", null, "why? (optional)"));
+  why.options[0].value = "";
+  Object.entries(ratings.reason).forEach(([value, text]) => {
+    const o = el("option", null, text); o.value = value; why.append(o);
+  });
+  why.addEventListener("change", () => { state.reason = why.value; save(); });
+  const note = el("input");
+  note.type = "text"; note.maxLength = 1000;
+  note.placeholder = "note (optional; stays on this computer)";
+  note.addEventListener("change", () => { state.note = note.value; save(); });
+  note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); note.blur(); } });
+  bar.append(why, note, status);
+  return bar;
 }
 
 $("form").addEventListener("submit", async (e) => {
@@ -177,7 +254,7 @@ $("form").addEventListener("submit", async (e) => {
   const steps = stepsBox(card);
   try {
     const res = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify({ question, history: history.slice(-3) }) });
+                                      body: JSON.stringify({ question, history: history.slice(-3), chat: chatId, turn }) });
     if (!res.ok) {
       const r = await res.json().catch(() => ({}));
       render(card, { error: r.error || `error ${res.status}` }, steps);
@@ -200,6 +277,7 @@ $("form").addEventListener("submit", async (e) => {
         if (end) break;
       }
       render(card, done || { error: "The answer was cut off." }, steps);
+      if (done && !done.error) turn += 1;
       if (done && !done.error) history.push({ q: done.question || question, a: done.memory || done.answer || "" });
       if (done && done.summary) $("cost").textContent = done.summary;
     }

@@ -7,7 +7,7 @@ import threading
 import pytest
 from test_chat import notes, router, vault_dir  # noqa: F401  (fixtures)
 
-from journal_rag import web
+from journal_rag import feedback, web
 
 
 @pytest.fixture
@@ -16,6 +16,8 @@ def server(notes, router):  # noqa: F811
     port = httpd.server_address[1]
     web.Handler.notes, web.Handler.router, web.Handler.port = notes, "m", port
     web.Handler.info, web.Handler.usages = {"notes": 11, "model": "fake", "today": "x", "stale": ""}, []
+    web.Handler.index_dir, web.Handler.commit = notes.vault.index_dir, "abc123"
+    web.Handler.replies.clear()
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield port
     httpd.shutdown()
@@ -73,3 +75,35 @@ def test_follow_up_through_the_page(server, router):  # noqa: F811
     done = json.loads(body.decode().splitlines()[-1])["done"]
     assert done["steps"][0] == 'follow-up: rewritten as "What did I do on April 2?"'
     assert done["question"] == "What did I do on April 2?"
+
+
+def rate(port, **body):
+    status, _, data = request(port, "POST", "/feedback", json.dumps(body), {"Content-Type": "application/json"})
+    return status, json.loads(data)
+
+
+def test_ratings_are_saved_privately_and_exported_without_text(server, notes):  # noqa: F811
+    status, _, body = request(server, "GET", "/info")
+    assert set(json.loads(body)["ratings"]) == {"answer", "citations", "reason"}
+    _, _, body = ask(server, "What did I do on April 2?", **{})
+    done = json.loads(body.decode().splitlines()[-1])["done"]
+    assert done["trace"]["route"] == "day" and done["trace"]["passages"] >= 1
+
+    assert rate(server, id=done["id"], answer="partial")[0] == 200
+    assert rate(server, id=done["id"], answer="partial", citations="wrong", reason="wrong_note",
+                note="private words")[0] == 200
+    assert rate(server, id=done["id"], answer="meh")[0] == 400          # not in the vocabulary
+    assert rate(server, id="0" * 32, answer="good")[0] == 404          # unknown answer: nothing written
+
+    index_dir = notes.vault.index_dir
+    path = index_dir / feedback.FILE
+    assert path.stat().st_mode & 0o777 == 0o600 and len(path.read_text().splitlines()) == 2
+    (r,) = feedback.latest(index_dir).values()                          # the latest line wins
+    assert r["rating"] == {"answer": "partial", "citations": "wrong", "reason": "wrong_note", "note": "private words"}
+    assert r["answer"] == "100 kg for 3 [1]" and r["commit"] == "abc123"
+
+    exported = json.dumps(feedback.redact(r))
+    for text in ["April", "100 kg", "private words", *r["sources"], *r["steps"]]:
+        assert text not in exported                                     # KB:PRIVACY no text in the export
+    assert '"reason": "wrong_note"' in exported and '"has_note": true' in exported
+    assert "partial" in feedback.summary([r]) and "wrong_note" not in feedback.summary([r])

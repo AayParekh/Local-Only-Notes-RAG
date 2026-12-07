@@ -247,6 +247,9 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
     t0 = time.perf_counter()
     out = {"steps": [], "answer": "", "sources": [], "flags": [],
            "usage": {"router_prompt": 0, "router_reply": 0, "prompt": 0, "reply": 0}}
+    # KB:PRIVACY trace holds kinds, counts and booleans only, never text: feedback.py exports it for failure analysis.
+    trace = out["trace"] = {"follow_up": "none", "route": "", "dated": False, "answer_runs": 0, "passages": 0,
+                            "citation_check": "none", "second_look": False, "not_found": False, "listed": 0}
 
     def step(line):
         out["steps"].append(line)
@@ -258,8 +261,11 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
         question, tokens = standalone(question, history, router_model)
         out["usage"].update(router_prompt=tokens[0], router_reply=tokens[1])
         step(f"follow-up: rewritten as \"{question}\"" if question != asked else "follow-up: stands on its own, kept")
+        trace["follow_up"] = "rewritten" if question != asked else "kept"
     out["question"] = question
     r, why, router_tokens = route(question, today, router_model)
+    trace["route"] = r[0]
+    trace["dated"] = r[0] in ("day", "period") or (len(r) > 2 and r[2] is not None)
     out["usage"]["router_prompt"] += router_tokens[0]
     out["usage"]["router_reply"] += router_tokens[1]
     step(f"route: {why}")
@@ -276,6 +282,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
             step(f"search: {a['scope']}")
         out["usage"]["prompt"] += a["prompt_tokens"]
         out["usage"]["reply"] += a["reply_tokens"]
+        trace["answer_runs"] += 1
         if a["prompt_tokens"]:
             step(f"answer: {len(a['sources'])} passages, citation check {a['citation_check']}, "
                  f"{a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} reply tokens")
@@ -302,7 +309,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
             # by title first (the owner's own summaries: "Date with Sam"), else by any mention in the text
             titled = [t for t in notes.titled(target) if inside(t[1])]
             if titled:
-                n = len(titled)
+                n = trace["listed"] = len(titled)
                 step(f"count: {n} note title{'s hold' if n != 1 else ' holds'} every word of {target!r}{during}")
                 listed = [f"{d or 'undated'} · {t}" for _, d, t in titled[:mcp_server.MAX_K]]
                 more = f" (newest {mcp_server.MAX_K} shown)" if n > mcp_server.MAX_K else ""
@@ -314,7 +321,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
                 step(f"count: no note{during} names {target!r}")
                 out["answer"] = f"No note{during} mentions {target!r}."
             else:
-                n = len(named)
+                n = trace["listed"] = len(named)
                 step(f"count: no title holds every word of {target!r}; counting notes{during} that mention it")
                 listed = [f"{c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in named[:mcp_server.MAX_K]]
                 more = f" (newest {mcp_server.MAX_K} shown)" if n > mcp_server.MAX_K else ""
@@ -338,7 +345,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
                         "\n".join(f"  {c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in outside[:5])
                 a = None
             else:
-                n = len(named)
+                n = trace["listed"] = len(named)
                 ids = [c.at[i, "note_id"] for i, _ in named]
                 a = run(ids=ids, scope=f"the {n} note{'s' if n > 1 else ''}{during} naming {target!r}")
                 if NOT_FOUND.match(a["answer"]):
@@ -359,11 +366,14 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
                 top = list(dict.fromkeys(x["note_id"] for x in a["sources"]))[:SECOND_LOOK_NOTES]
                 titles = "; ".join(dict.fromkeys(x["title"] for x in a["sources"] if x["note_id"] in top))
                 again = run(ids=top, scope=f"second look after NOT FOUND, the {len(top)} best-matching notes: {titles}")
+                trace["second_look"] = True
                 if not NOT_FOUND.match(again["answer"]):
                     a = again
         if a is None and warn:
             out["flags"].append(warn)
         if a is not None:
+            trace.update(not_found=bool(NOT_FOUND.match(a["answer"])), passages=len(a["sources"]),
+                         citation_check=a["citation_check"])
             out["answer"] = a["answer"] + extra
             cited = [x for x in a["sources"] if x["cited"]] or a["sources"]
             out["sources"] = [f"[{x['passage']}] {x['title']}" for x in cited]
@@ -436,18 +446,27 @@ def add_source_args(ap):
                                            "(default: the answer model, so one copy is loaded)")
 
 
+def find_index_dir(ap, args):
+    """Where the index (and web.py's feedback log) for the parsed options is kept."""
+    if args.index_dir:
+        return Path(args.index_dir).expanduser()
+    if args.dayone:
+        return cache_root() / "dayone"
+    if args.notes_dir:
+        return default_index_dir(args.notes_dir)
+    ap.error("give --notes-dir (or NOTES_DIR) or --dayone")
+
+
 def open_notes(ap, args):
     """(Notes, router model, refresh counts) for the parsed options; the index is brought up to date."""
     if args.dayone:
         from journal_rag.dayone import APP_CLI, DayOneSource
         source = DayOneSource(APP_CLI if args.dayone == "app" else args.dayone)
-        default_dir = cache_root() / "dayone"
     elif args.notes_dir:
         source = FolderSource(args.notes_dir)
-        default_dir = default_index_dir(args.notes_dir)
     else:
         ap.error("give --notes-dir (or NOTES_DIR) or --dayone")
-    index_dir = Path(args.index_dir).expanduser() if args.index_dir else default_dir
+    index_dir = find_index_dir(ap, args)
     cfg = load_server_config(index_dir)
     if args.answer_model:
         cfg["llm_model"] = args.answer_model
