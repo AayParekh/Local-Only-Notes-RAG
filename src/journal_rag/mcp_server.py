@@ -99,6 +99,9 @@ class Source(TypedDict):
 
 class Answer(TypedDict):
     answer: str
+    prompt_tokens: int   # the answer model's, summed over its calls (0 when no model ran)
+    reply_tokens: int
+    seconds: float
     scope: str     # which notes were searched: all of them, the ones dated on a day, or one entry found by a word
     citation_check: str
     problems: list[str]
@@ -375,7 +378,8 @@ class Notes:
         # within them. Not evaluated on the journal: its question set has no date questions.
         v = self.vault
         ids, scope = None, scope or "all notes"
-        nothing = {"citation_check": "none", "problems": [], "sources": [], "warning": warn}
+        nothing = {"citation_check": "none", "problems": [], "sources": [], "warning": warn, "prompt_tokens": 0,
+                   "reply_tokens": 0, "seconds": 0.0}
         if span is not None:
             start, days = span
             end, inside, nearest = self.on_date(start, days)
@@ -417,7 +421,9 @@ class Notes:
         log(f"answer: {len(sources)} passages from {len(ids) if ids is not None else 'all'} notes, "
             f"citations {'ok' if not problems else 'flagged'}, {stats['wall_s']:.1f} s")
         return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
-                "problems": problems, "sources": sources, "warning": warn}
+                "problems": problems, "sources": sources, "warning": warn,
+                "prompt_tokens": int(stats.get("prompt_tokens") or 0), "reply_tokens": int(stats.get("reply_tokens") or 0),
+                "seconds": round(float(stats.get("wall_s") or 0), 2)}
 
     def time_of(self, words, oldest):
         """(note ids, their date, matched words) for the last (or first) time the words are mentioned, else None.

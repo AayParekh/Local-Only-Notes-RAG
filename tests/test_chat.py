@@ -28,6 +28,10 @@ def test_find_day():
         assert chat.find_day(q, WED) is None, q
 
 
+def route0(question, today, model):
+    return chat.route(question, today, model)[0]
+
+
 @pytest.fixture
 def router(monkeypatch):
     """A fake router model: replies with the JSON it is given; records the prompts it saw."""
@@ -37,33 +41,34 @@ def router(monkeypatch):
         def chat(self, model, messages, format=None, **kw):
             assert format == chat.ROUTE_SCHEMA   # the reply is forced into the schema
             state["asked"].append(messages[-1]["content"])
-            return SimpleNamespace(message=SimpleNamespace(content=json.dumps(state["reply"])))
+            return SimpleNamespace(message=SimpleNamespace(content=json.dumps(state["reply"])),
+                                   prompt_eval_count=300, eval_count=12)
     monkeypatch.setattr(generate, "client", lambda: FakeClient())
     return state
 
 
 def test_route_without_a_cue_asks_no_model(router):
-    assert chat.route("What did I cook for Sam's dinner party?", WED, "m") == ("all",)
-    assert chat.route("What happened on March 15?", WED, "m") == ("day", date(2026, 3, 15), 1)
+    assert route0("What did I cook for Sam's dinner party?", WED, "m") == ("all",)
+    assert route0("What happened on March 15?", WED, "m") == ("day", date(2026, 3, 15), 1)
     assert router["asked"] == []
 
 
 def test_route_last_first_count(router):
     router["reply"] = {"kind": "last", "target": "Sam"}
-    assert chat.route("what did we talk about the last time I saw Sam?", WED, "m") == ("last", "Sam")
+    assert route0("what did we talk about the last time I saw Sam?", WED, "m") == ("last", "Sam")
     router["reply"] = {"kind": "first", "target": "Maya"}
-    assert chat.route("when did I first meet Maya?", WED, "m") == ("first", "Maya")
+    assert route0("when did I first meet Maya?", WED, "m") == ("first", "Maya")
     router["reply"] = {"kind": "count", "target": "climbing"}
-    assert chat.route("how often did I go climbing?", WED, "m") == ("count", "climbing")
+    assert route0("how often did I go climbing?", WED, "m") == ("count", "climbing")
 
 
 def test_route_keeps_the_pipeline_when_the_model_is_off(router):
     router["reply"] = {"kind": "last", "target": "Sam"}   # no "last" cue in the question: not believed
-    assert chat.route("when did I first meet Sam?", WED, "m") == ("all",)
+    assert route0("when did I first meet Sam?", WED, "m") == ("all",)
     router["reply"] = {"kind": "last", "target": "the"}   # no keyword left
-    assert chat.route("the last time?", WED, "m") == ("all",)
+    assert route0("the last time?", WED, "m") == ("all",)
     router["reply"] = {"kind": "none", "target": ""}
-    assert chat.route("the last book I read", WED, "m") == ("all",)
+    assert route0("the last book I read", WED, "m") == ("all",)
 
 
 @pytest.fixture
@@ -91,24 +96,41 @@ def vault_dir(tmp_path):
     return d
 
 
+def respond0(notes, question, model, today):
+    return chat.respond(notes, question, model, today)[0]
+
+
 def test_every_question_runs_the_pipeline(notes, router):
-    out = chat.respond(notes, "What is my best squat?", "m", WED)
-    assert out.startswith("100 kg for 3 [1]") and "searched: all notes" in out and "sources: [1]" in out
+    out = respond0(notes, "What is my best squat?", "m", WED)
+    assert "▸ search: all notes" in out and "\n100 kg for 3 [1]\n" in out and "sources: [1]" in out
     assert len(notes.seen) == 1 and len(notes.seen[0]) > 2
 
 
 def test_reply_for_a_day_and_a_last_time(notes, router):
-    out = chat.respond(notes, "What did I do on April 2?", "m", WED)
-    assert notes.seen[-1] == ["Daily/2026-04-02.md"] and "searched: notes dated 2026-04-02 (Thursday)" in out
+    out = respond0(notes, "What did I do on April 2?", "m", WED)
+    assert notes.seen[-1] == ["Daily/2026-04-02.md"] and "▸ search: notes dated 2026-04-02 (Thursday)" in out
     router["reply"] = {"kind": "last", "target": "squat"}
-    out = chat.respond(notes, "What did I lift the last time I squatted?", "m", WED)
-    assert notes.seen[-1] == ["Daily/2026-04-02.md"] and "searched: the last time: 1 note dated 2026-04-02" in out
-    out = chat.respond(notes, "What happened on March 20?", "m", WED)
-    assert out == "No notes are dated 2026-03-20. The nearest dates with notes: 2026-03-14 and 2026-04-02.\n" \
-                  "  searched: notes dated 2026-03-20 (Friday)"
+    out = respond0(notes, "What did I lift the last time I squatted?", "m", WED)
+    assert notes.seen[-1] == ["Daily/2026-04-02.md"] and "▸ search: the last time: 1 note dated 2026-04-02" in out
+    out = respond0(notes, "What happened on March 20?", "m", WED)
+    assert out.splitlines()[1:] == ["▸ search: notes dated 2026-03-20 (Friday)",
+                                    "No notes are dated 2026-03-20. The nearest dates with notes: 2026-03-14 and 2026-04-02."]
 
 
 def test_reply_for_how_often_counts_without_the_answer_model(notes, router):
     router["reply"] = {"kind": "count", "target": "squat"}
-    out = chat.respond(notes, "How often did I squat?", "m", WED)
-    assert out.startswith("3 notes mention 'squat'") and "2026-04-02" in out and notes.seen == []
+    out = respond0(notes, "How often did I squat?", "m", WED)
+    assert out.splitlines()[1].startswith("3 notes mention 'squat'") and "2026-04-02" in out and notes.seen == []
+
+
+def test_steps_and_cost(notes, router):
+    router["reply"] = {"kind": "last", "target": "squat"}
+    text, usage = chat.respond(notes, "What did I lift the last time I squatted?", "m", WED)
+    lines = text.splitlines()
+    assert lines[0].startswith("▸ route: cue word (last); m said") and lines[1].startswith("▸ search: the last time")
+    assert usage["router_prompt"] == 300 and usage["router_reply"] == 12
+    text, _ = chat.respond(notes, "What did I do on April 2?", "m", WED)
+    assert text.splitlines()[0] == '▸ route: date rule: "april 2" -> 2026-04-02'
+    s = chat.cost_summary([usage, {**usage, "prompt": 2000, "reply": 100, "seconds": 10.0}])
+    assert s.startswith("2 questions: per question 1,300 prompt + 62 reply tokens (router 312)")
+    assert "API cost $0" in s

@@ -222,7 +222,7 @@ def run_chat(model, today, show_fails):
     right, fails, times = 0, [], []
     for cat, q, accept in QUESTIONS:
         t0 = time.perf_counter()
-        got = chat_outcome(chat.route(q, today, model))
+        got = chat_outcome(chat.route(q, today, model)[0])
         times.append(time.perf_counter() - t0)
         ok = got in {resolve(a, today) for a in accept}
         right += ok

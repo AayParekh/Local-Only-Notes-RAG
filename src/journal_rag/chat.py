@@ -13,17 +13,20 @@ search, is chosen per question:
      about, as JSON forced by a schema (it cannot skip the step or answer instead): "the last time I saw Sam" ->
      the entries of the last day naming Sam; "how often" -> the dates, counted, with no answer model;
   3. else all notes.
-Each answer prints with what was searched (with dates) and the cited sources.
+Each reply shows its steps (▸ route: how the notes were chosen and why; ▸ search: which notes; ▸ answer: model,
+citation check, tokens), then the answer and its sources. At exit: tokens, time and estimated electricity per
+question (cost_summary).
 
 Privacy: everything runs on this laptop (Ollama, the index in ~/.cache/journal-rag). Nothing is logged.
 """
 import argparse
-from datetime import date
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import time
 
 from journal_rag import mcp_server
 from journal_rag.mcp_server import (
@@ -60,8 +63,8 @@ RELATIVE = [   # each match goes to relative_span
 ]
 
 
-def find_day(question, today):
-    """(first day, number of days) for a date in the question, else None. "the week of <date>" covers 7 days."""
+def find_day_match(question, today):
+    """((first day, number of days), the words that gave it) for a date in the question, else (None, "")."""
     q = question.lower()
     for pattern in CALENDAR:
         for m in re.finditer(pattern, q):
@@ -70,14 +73,19 @@ def find_day(question, today):
             except ValueError:
                 continue
             week = re.search(r"\bweek of\s*$", q[:m.start()])
-            return start, 7 if week else 1
+            return (start, 7 if week else 1), ("week of " if week else "") + m.group(0)
     for pattern in RELATIVE:
         m = re.search(pattern, q)
         if m:
             span = relative_span(m.group(0), today)
             if span is not None:
-                return span
-    return None
+                return span, m.group(0)
+    return None, ""
+
+
+def find_day(question, today):
+    """(first day, number of days) for a date in the question, else None. "the week of <date>" covers 7 days."""
+    return find_day_match(question, today)[0]
 
 
 # ---- step 2: last / first / how often, a model naming the target ---------------------------------------------------
@@ -104,56 +112,99 @@ target: for last/first/count, the person, place or thing, in the question's word
 
 
 def route(question, today, router_model):
-    """("day", start, days) | ("last" | "first" | "count", target) | ("all",)."""
-    span = find_day(question, today)
+    """(decision, why, router tokens). decision: ("day", start, days) | ("last" | "first" | "count", target) |
+    ("all",); why: how it was reached, for the step lines; tokens: (prompt, reply) of the router call, (0, 0) if none."""
+    span, words = find_day_match(question, today)
     if span is not None:
-        return ("day", *span)
+        end = span[0] + timedelta(days=span[1] - 1)
+        dates = span[0].isoformat() + (f" to {end.isoformat()}" if span[1] > 1 else "")
+        return ("day", *span), f'date rule: "{words}" -> {dates}', (0, 0)
     cued = {k for k, pattern in CUES.items() if re.search(pattern, question.lower())}
     if not cued:
-        return ("all",)
+        return ("all",), "no date or last/first/how-often words -> all notes", (0, 0)
     from journal_rag.generate import client
     r = client().chat(model=router_model, format=ROUTE_SCHEMA, think=False, options={"temperature": 0},
                       messages=[{"role": "system", "content": ROUTE_PROMPT}, {"role": "user", "content": question}])
+    tokens = (int(getattr(r, "prompt_eval_count", 0) or 0), int(getattr(r, "eval_count", 0) or 0))
+    said = (r.message.content or "").strip()
     try:
-        got = json.loads(r.message.content)
+        got = json.loads(said)
         kind, target = got.get("kind"), str(got.get("target") or "").strip()
     except (json.JSONDecodeError, AttributeError):
-        return ("all",)
+        return ("all",), f"{router_model} replied {said[:80]!r}, not JSON -> all notes", tokens
+    why = f"cue word ({', '.join(sorted(cued))}); {router_model} said {said}"
     if kind in cued and keyword_stems(target):   # the kind must match a cue word actually in the question
-        return (kind, target)
-    return ("all",)
+        return (kind, target), why, tokens
+    return ("all",), why + " -> not used, all notes", tokens
 
 
 # ---- the loop ------------------------------------------------------------------------------------------------------
-def respond(notes, question, router_model, today=None):
-    """The reply to one question, as printable text."""
+def respond(notes, question, router_model, today=None, steps=True):
+    """(the reply to one question as printable text, usage). usage: router and answer tokens, and seconds."""
     today = today or date.today()
-    r = route(question, today, router_model)
+    t0 = time.perf_counter()
+    r, why, router_tokens = route(question, today, router_model)
+    usage = {"router_prompt": router_tokens[0], "router_reply": router_tokens[1], "prompt": 0, "reply": 0}
+    lines = [f"▸ route: {why}"]
     with notes.lock:
         stats = notes.refresh()
         warn = mcp_server.warning(stats)
         if r[0] == "count":
             match, total, others, picks = notes.mentions(r[1], False, mcp_server.MAX_K)
             if match == "similar meaning":
-                return f"No note mentions {r[1]!r}."
-            c = notes.vault.chunks
-            dates = [c.at[i, "date"] or "undated" for i, _ in picks]
-            more = f" (newest {len(picks)} shown)" if total > len(picks) else ""
-            return (f"{total} notes mention {r[1]!r}{more}:\n  " + ", ".join(dates)
-                    + (f"\n  ({others} more mention only some of the words)" if others else "")
-                    + (f"\n  ! {warn}" if warn else ""))
-        span = r[1:] if r[0] == "day" else None
-        target = r[1] if r[0] in ("last", "first") else ""
-        a = notes.answer(question, span, target, r[0] == "first", warn)
-    lines = [a["answer"], f"  searched: {a['scope']}"]
-    cited = [s for s in a["sources"] if s["cited"]] or a["sources"]
-    if cited:
-        lines.append("  sources: " + "; ".join(f"[{s['passage']}] {s['title']}" for s in cited))
-    if a["citation_check"] == "flagged":
-        lines.append("  ! citation check flagged: " + "; ".join(a["problems"]))
-    if a["warning"]:
-        lines.append(f"  ! {a['warning']}")
-    return "\n".join(lines)
+                lines.append(f"No note mentions {r[1]!r}.")
+            else:
+                c = notes.vault.chunks
+                dates = [c.at[i, "date"] or "undated" for i, _ in picks]
+                more = f" (newest {len(picks)} shown)" if total > len(picks) else ""
+                lines.append(f"{total} notes mention {r[1]!r}{more}:\n  " + ", ".join(dates)
+                             + (f"\n  ({others} more mention only some of the words)" if others else ""))
+            if warn:
+                lines.append(f"  ! {warn}")
+        else:
+            span = r[1:] if r[0] == "day" else None
+            target = r[1] if r[0] in ("last", "first") else ""
+            a = notes.answer(question, span, target, r[0] == "first", warn)
+            usage.update(prompt=a["prompt_tokens"], reply=a["reply_tokens"])
+            lines.append(f"▸ search: {a['scope']}")
+            if a["prompt_tokens"]:
+                lines.append(f"▸ answer: {notes.cfg['llm_model']}, {len(a['sources'])} passages, citation check "
+                             f"{a['citation_check']}, {a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} reply tokens")
+            lines.append(a["answer"])
+            cited = [x for x in a["sources"] if x["cited"]] or a["sources"]
+            if cited:
+                lines.append("  sources: " + "; ".join(f"[{x['passage']}] {x['title']}" for x in cited))
+            if a["citation_check"] == "flagged":
+                lines.append("  ! citation check flagged: " + "; ".join(a["problems"]))
+            if a["warning"]:
+                lines.append(f"  ! {a['warning']}")
+    usage["seconds"] = time.perf_counter() - t0
+    if usage["router_prompt"] or usage["prompt"]:
+        lines.append(f"  ({usage['seconds']:.1f} s; {usage['router_prompt'] + usage['prompt']:,} prompt + "
+                     f"{usage['router_reply'] + usage['reply']:,} reply tokens, all local)")
+    if not steps:
+        lines = [x for x in lines if not x.startswith("▸")]
+    return "\n".join(lines), usage
+
+
+# KB:LIMIT (2026-12-06) the electricity estimate is assumed, not measured: an Apple-silicon laptop's package power
+# while a ~4B model generates is taken as WATTS, at an average US home price. There is no API cost: all local.
+WATTS, USD_PER_KWH = 30, 0.17
+
+
+def cost_summary(usages):
+    """Per-question averages of a session's tokens, time and estimated electricity."""
+    n = len(usages)
+    if not n:
+        return ""
+    total = {k: sum(u[k] for u in usages) for k in usages[0]}
+    secs = total["seconds"]
+    wh = WATTS * secs / 3600
+    return (f"{n} question{'s' if n > 1 else ''}: per question {total['router_prompt'] / n + total['prompt'] / n:,.0f} "
+            f"prompt + {total['router_reply'] / n + total['reply'] / n:,.0f} reply tokens "
+            f"(router {(total['router_prompt'] + total['router_reply']) / n:,.0f}), {secs / n:.1f} s; "
+            f"about {wh / n * 1000:.0f} mWh = ${wh / n / 1000 * USD_PER_KWH:.6f} of electricity "
+            f"(assumed {WATTS} W, ${USD_PER_KWH}/kWh); API cost $0 (all local).")
 
 
 def main():
@@ -166,6 +217,7 @@ def main():
     ap.add_argument("--router-model", help="Ollama model that names the target of last/first/how-often questions "
                                            "(default: the answer model, so one copy is loaded)")
     ap.add_argument("-q", "--question", help="ask one question and exit")
+    ap.add_argument("--quiet", action="store_true", help="hide the ▸ step lines (route, search, answer model)")
     args = ap.parse_args()
 
     if args.dayone:
@@ -193,30 +245,36 @@ def main():
     print(f"{stats['notes']} notes indexed" + (f" (not re-read: {stats['stale']})" if stats.get("stale") else "")
           + f"; answers by {cfg['llm_model']}. Today is {date.today():%A, %Y-%m-%d}.", file=sys.stderr)
 
+    usages = []
+
     def ask(q):
         try:
-            print(respond(notes, q, router), flush=True)
+            text, usage = respond(notes, q, router, steps=not args.quiet)
         except (AnswerFailed, mcp_server.ToolError) as e:
             print(f"! {e}", flush=True)
+            return
+        usages.append(usage)
+        print(text, flush=True)
 
     if args.question:
         ask(args.question)
-        return
-    try:
-        import readline  # noqa: F401  (arrow keys and history for input())
-    except ImportError:
-        pass
-    print("Ask a question (empty line or Ctrl-D to quit).", file=sys.stderr)
-    while True:
+    else:
         try:
-            q = input("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if not q or q.lower() in ("quit", "exit"):
-            break
-        ask(q)
-
+            import readline  # noqa: F401  (arrow keys and history for input())
+        except ImportError:
+            pass
+        print("Ask a question (empty line or Ctrl-D to quit).", file=sys.stderr)
+        while True:
+            try:
+                q = input("\n> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not q or q.lower() in ("quit", "exit"):
+                break
+            ask(q)
+    if usages:
+        print("\n" + cost_summary(usages), file=sys.stderr)
 
 if __name__ == "__main__":
     main()
