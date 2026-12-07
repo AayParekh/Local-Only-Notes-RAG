@@ -215,3 +215,42 @@ def test_count_by_title_first(notes, router):
     assert r["steps"][1] == "count: 1 note title holds every word of 'trips to Oaxaca'"
     assert r["answer"].startswith("1 note is titled with 'trips to Oaxaca':\n  undated · Oaxaca trip")
     assert notes.titled("Oaxaca") == [("Travel/Oaxaca trip.md", "", "Oaxaca trip")] and notes.titled("the") == []
+
+
+def test_did_and_dates_combine(router):
+    router["reply"] = {"kind": "did", "target": "Priya"}
+    assert route0("Did I hang out with Priya in November?", WED, "m") == ("did", "Priya", (date(2026, 11, 1), 30))
+    router["reply"] = {"kind": "count", "target": "dates with Sam"}
+    assert route0("How many dates with Sam in 2026?", WED, "m") == ("count", "dates with Sam", (date(2026, 1, 1), 365))
+    asked = len(router["asked"])
+    assert route0("What happened last Tuesday?", WED, "m") == ("day", date(2026, 12, 8), 1)   # a date: no model
+    assert len(router["asked"]) == asked
+    router["reply"] = {"kind": "none", "target": ""}   # a cue, but nothing usable: the date decides
+    assert route0("Did I write anything in November?", WED, "m") == ("period", date(2026, 11, 1), 30)
+
+
+@pytest.fixture
+def title_only(notes, vault_dir, monkeypatch):
+    (vault_dir / "Daily" / "2026-11-14.md").write_text("# Coffee with Tom, Lunch with Priya\n")
+    calls = []
+
+    def answer(question, cfg, model, chunks, vecs):   # strict, like the locked prompt with a bare title
+        calls.append(sorted(set(chunks["note_id"])))
+        return "NOT FOUND", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
+    monkeypatch.setattr(generate, "answer_question", answer)
+    notes.calls = calls
+    return notes
+
+
+def test_did_lists_the_notes_naming_it(title_only, router):
+    router["reply"] = {"kind": "did", "target": "Priya"}
+    r = chat.reply(title_only, "Did I hang out with Priya in November?", "m", WED)
+    assert title_only.calls[-1] == ["Daily/2026-11-14.md"]
+    assert r["answer"].startswith("The passages do not say it in so many words")
+    assert r["answer"].endswith("Notes dated 2026-11-01 to 2026-11-30 that name 'Priya':\n"
+                                "  2026-11-14 · Coffee with Tom, Lunch with Priya")
+    r = chat.reply(title_only, "Did I see Priya in October?", "m", WED)
+    assert r["answer"] == ("No note dated 2026-10-01 to 2026-10-31 names 'Priya'.\n\nNotes that name it at other "
+                           "times (newest 1):\n  2026-11-14 · Coffee with Tom, Lunch with Priya")
+    router["reply"] = {"kind": "did", "target": "Lisbon"}
+    assert chat.reply(title_only, "Have I ever been to Lisbon?", "m", WED)["answer"] == "No note names 'Lisbon'."

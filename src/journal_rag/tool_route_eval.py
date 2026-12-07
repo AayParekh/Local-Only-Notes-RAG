@@ -56,6 +56,10 @@ def when(words):   # chat.route only: the notes naming the words, searched, with
     return ("when", words)
 
 
+def did(words, during=""):   # chat.route only: did it happen (in the period `during`, e.g. "in november")
+    return ("did", words, during)
+
+
 # (category, question, acceptable outcomes). Names and places are made up.
 QUESTIONS = [
     ("plain", "What did I cook for Sam's dinner party?", [ALL]),
@@ -69,7 +73,7 @@ QUESTIONS = [
     ("fact", "When was Maya's birthday?", [ALL, when("Maya's birthday")]),
     ("fact", "What is my best squat?", [ALL]),
     ("fact", "Who is Leo?", [ALL]),
-    ("fact", "Did I ever go to Lisbon?", [ALL]),
+    ("fact", "Did I ever go to Lisbon?", [ALL, did("Lisbon")]),
     ("fact", "What's my favourite pasta recipe?", [ALL]),
     ("fact", "How much do I weigh?", [ALL]),
     ("fact", "What is my bench press PR?", [ALL]),
@@ -111,6 +115,10 @@ QUESTIONS = [
     ("count", "On which days did I go running?", [count("running"), when("running")]),   # both list the dates
     ("count", "How many dates did I go on with Sam?", [count("dates with Sam")]),
     ("fact", "How many kg did I squat at my best?", [ALL]),
+    ("did", "Did I hang out with Sam in November?", [did("Sam", "in november"), ALL]),
+    ("did", "Did I go climbing last week?", [did("climbing", "last week"), day("last week"), ALL]),
+    ("did", "Did I see Leo this past week?", [did("Leo", "this past week"), day("this past week"), ALL]),
+    ("did", "Have I ever been to Austin?", [did("Austin"), ALL]),
     # search_notes when offered (--tools all); with the chat's default tools, ask_notes is right too
     ("passages", "Show me the passages where I wrote about anxiety.", [SEARCH, ALL]),
     ("passages", "Quote exactly what I wrote about the bookshelf project.", [SEARCH, ALL]),
@@ -127,6 +135,10 @@ def resolve(outcome, today):
         return ("mention", frozenset(mcp_server.keyword_stems(outcome[1])), outcome[2])
     if kind in ("list", "when"):
         return (kind, frozenset(mcp_server.keyword_stems(outcome[1])))
+    if kind == "did":
+        from journal_rag import chat
+        span = (chat.find_day(outcome[2], today) or chat.find_period(outcome[2], today)[0]) if outcome[2] else None
+        return ("did", frozenset(mcp_server.keyword_stems(outcome[1])), span and (span[0].isoformat(), span[1]))
     return outcome
 
 
@@ -217,8 +229,12 @@ def chat_outcome(r):
         return ("day", r[1].isoformat(), r[2])
     if r[0] in ("last", "first"):
         return ("mention", frozenset(mcp_server.keyword_stems(r[1])), r[0] == "first")
+    if r[0] == "did":
+        span = r[2] if len(r) > 2 else None
+        return ("did", frozenset(mcp_server.keyword_stems(r[1])), span and (span[0].isoformat(), span[1]))
     if r[0] in ("count", "when"):
-        return ("list" if r[0] == "count" else "when", frozenset(mcp_server.keyword_stems(r[1])))
+        form = ("list" if r[0] == "count" else "when", frozenset(mcp_server.keyword_stems(r[1])))
+        return form if len(r) == 2 else form + ((r[2][0].isoformat(), r[2][1]),)
     return ALL
 
 
