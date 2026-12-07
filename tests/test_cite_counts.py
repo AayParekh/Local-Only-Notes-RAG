@@ -1,0 +1,23 @@
+"""cite_counts.py: each reply's citation pattern, counted per router label (made-up replies)."""
+import pandas as pd
+
+from journal_rag.cite_counts import kind, table
+
+
+def test_kinds():
+    assert kind("NOT FOUND") == "not_found"
+    assert kind("You squat 100 kg.") == "no_cite"
+    assert kind("It was fine [4, 2].") == "grouped_only"
+    assert kind("It was fine [4]. Then home [2].") == "no_quote"
+    assert kind('It was fine [4] "it was fine overall". Then home [2].') == "some_quoted"
+    assert kind('Fine [4] “it was fine overall”. Home [4].') == "all_quoted"   # curly quotes; one quote per passage
+
+
+def test_table_counts_per_route():
+    answers = pd.DataFrame({"answer": ["NOT FOUND", "x [1]", 'y [1] "a quote here ok"', "z [1, 2]"],
+                            "citations_ok": ["True", "False", "True", "False"],
+                            "route": ["fact", "fact", "opinion", "opinion"]})
+    t = table(answers)
+    assert t.loc["fact", ["n", "ok", "not_found", "no_quote"]].tolist() == [2, 1, 1, 1]
+    assert t.loc["opinion", ["grouped", "grouped_only", "all_quoted"]].tolist() == [1, 1, 1]
+    assert t.loc["all", "n"] == 4
