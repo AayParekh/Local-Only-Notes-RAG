@@ -13,7 +13,7 @@ import pytest
 from test_mcp_server import CFG, CountingEmbed, fake_embed
 
 from journal_rag import dayone, generate, mcp_server, search
-from journal_rag.dayone import DayOneSource, entry_title
+from journal_rag.dayone import DayOneSource, entry_note, entry_title
 from journal_rag.vault import Vault
 
 FAKE = Path(__file__).with_name("fake_dayone.py")
@@ -59,6 +59,13 @@ def test_entry_title_uses_local_date_and_heading():
     assert entry_title(e) == "2026-11-30 · Hike"   # 03:00 UTC is still the 30th in New York
     assert entry_title({"date": "2026-12-01T03:00:00Z", "timeZone": "Nowhere/Bad", "body": "x"}) == "2026-12-01"
     assert entry_title({"body": ""}) == "Day One entry"
+
+
+def test_markdown_escapes_are_dropped():
+    note, _ = entry_note({"id": "e1", "date": "2026-12-01T12:00:00Z",
+                          "body": "# Plan\\! A\n\nWe left at 5\\. Done\\! A \\*star\\*, a\\\\b, 1\\-2\\_3"})
+    assert note["text"] == "# Plan! A\n\nWe left at 5. Done! A *star*, a\\b, 1-2_3"
+    assert note["title"] == "2026-12-01 · Plan! A"
 
 
 def test_fetch_pages_through_every_entry(entries_file):

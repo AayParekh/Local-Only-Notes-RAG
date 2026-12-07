@@ -31,6 +31,14 @@ MIN_SYNC_INTERVAL_S = 30
 # KB:LIMIT a guess, not checked on real entries: photos in `body` as markdown images pointing at dayone-moment:// ids.
 # They are dropped from the indexed text (a long id dilutes the embedding); generation drops images anyway (clean_links).
 MOMENT = re.compile(r"!\[[^\]]*\]\(dayone-moment:[^)]*\)[ \t]*\n?")
+# KB:GOTCHA (2026-12-06) Day One's `body` is markdown with punctuation escaped (made-up example: "done\." for
+# "done."). The escapes are dropped (CommonMark's escapable ASCII punctuation), so passages read as written and
+# quotes copied from them match. The stamp hashes the cleaned text, so the next sync re-embeds the entries it changes.
+ESCAPE = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])")
+
+
+def unescape(body):
+    return ESCAPE.sub(r"\1", body)
 
 # KB:GOTCHA when `dayone mcp` exits it leaves an empty line on stdout, which the mcp client logs as a parse error with a
 # traceback after every sync. Harmless; silenced here (real failures still raise).
@@ -51,13 +59,13 @@ def entry_day(entry):
 
 def entry_title(entry):
     """The entry's local date, plus its first-line heading if it has one: "2026-11-12" or "2026-11-12 · Trip"."""
-    heading = get_title(entry.get("body") or "", "")
+    heading = get_title(unescape(entry.get("body") or ""), "")
     return " · ".join(x for x in (entry_day(entry), heading) if x) or "Day One entry"
 
 
 def entry_note(entry):
     """(note row, None) or (None, reason), like ingest.read_note_file, plus the entry's local `date`."""
-    text = MOMENT.sub("", entry.get("body") or "")
+    text = unescape(MOMENT.sub("", entry.get("body") or ""))
     if not text.strip():
         return None, "empty"
     return {"note_id": str(entry["id"]), "title": entry_title(entry), "text": text, "kind": get_kind(text),
