@@ -17,8 +17,11 @@ Never answer those from general knowledge, even when a name is familiar (a museu
   its answer as it is, then the titles of the cited sources (journal entry titles start with the entry's date). Do
   not add facts it did not give. With no date in mind ("when did I go to Riverside Gallery?", "what did I cook for
   Sam?"), pass only the question. With a date in mind, also pass ONE of:
-    day: the date asked about, as the user wrote it: "what happened on March 15?" -> day="March 15";
-         "what did I do the week of June 2?" -> day="June 2", days=7.
+    day: a date the user wrote, in their words: "what happened on March 15?" -> day="March 15"; "the week of
+         June 2" -> day="June 2", days=7; "what did I do this past week?" -> day="this past week"; also
+         "yesterday", "last weekend", "last Tuesday", "3 days ago", "last month". Do not work out dates yourself:
+         the tool does. An event is not a date: "what happened at Sam's birthday party?" or "on the trip to
+         Lisbon" -> no day, just the question.
     mention: the person, place or thing whose LAST time is asked about: "what did I talk about the last time I saw
          Sam?" -> mention="Sam"; "when did I last go climbing?" -> mention="climbing". Add first=true for a FIRST
          time. The answer then comes from that one entry; `scope` names it and its date: give that date.

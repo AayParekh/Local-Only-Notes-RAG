@@ -117,8 +117,11 @@ Never answer those from general knowledge, even when a name is familiar (a museu
   its answer as it is, then the titles of the cited sources (journal entry titles start with the entry's date). Do
   not add facts it did not give. With no date in mind ("when did I go to Riverside Gallery?", "what did I cook for
   Sam?"), pass only the question. With a date in mind, also pass ONE of:
-    day: the date asked about, as the user wrote it: "what happened on March 15?" -> day="March 15";
-         "what did I do the week of June 2?" -> day="June 2", days=7.
+    day: a date the user wrote, in their words: "what happened on March 15?" -> day="March 15"; "the week of
+         June 2" -> day="June 2", days=7; "what did I do this past week?" -> day="this past week"; also
+         "yesterday", "last weekend", "last Tuesday", "3 days ago", "last month". Do not work out dates yourself:
+         the tool does. An event is not a date: "what happened at Sam's birthday party?" or "on the trip to
+         Lisbon" -> no day, just the question.
     mention: the person, place or thing whose LAST time is asked about: "what did I talk about the last time I saw
          Sam?" -> mention="Sam"; "when did I last go climbing?" -> mention="climbing". Add first=true for a FIRST
          time. The answer then comes from that one entry; `scope` names it and its date: give that date.
@@ -163,6 +166,76 @@ def parse_day(text, today):
         except ValueError:
             continue
     raise ValueError(f"no such date: {text!r}")
+
+
+WEEKDAYS = {name.lower(): i for i, name in enumerate(calendar.day_name)}
+NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                "few": 3, "couple": 2, "couple of": 2}
+
+
+def relative_span(text, today):
+    """(first day, number of days) for a date relative to today, else None. Read on the server, so the chat model
+    passes the user's words ("this past week") and never does date arithmetic.
+      today, yesterday, N days ago          one day
+      this past week, past N days           the last 7 (N) days, today included
+      this week / last week, N weeks ago    calendar weeks, Monday to Sunday (this week: Monday to today)
+      this / last weekend                   the most recent Saturday and Sunday (last: the one before this one)
+      Tuesday / last Tuesday                the most recent Tuesday on or before today / before today
+      this month / last month, past month   calendar months / the last 30 days"""
+    s = re.sub(r"\s+", " ", re.sub(r"^(on|in|during|over|from|for) ", "", text.strip().lower().rstrip("?.!")))
+    s = re.sub(r"^the ", "", s)
+    num = r"(\d+|a|an|one|two|three|four|five|six|seven|few|couple(?: of)?)"
+    n = lambda w: int(w) if w.isdigit() else NUMBER_WORDS[w]   # noqa: E731
+    monday = today - timedelta(days=today.weekday())
+    if s == "today":
+        return today, 1
+    if s == "yesterday":
+        return today - timedelta(days=1), 1
+    if s == "day before yesterday":
+        return today - timedelta(days=2), 1
+    if m := re.fullmatch(num + r" days? ago", s):
+        return today - timedelta(days=n(m[1])), 1
+    if s in ("past week", "this past week", "last 7 days", "past 7 days", "last seven days", "past seven days"):
+        return today - timedelta(days=6), 7
+    if m := re.fullmatch(r"(?:this )?(?:past|last) " + num + r" days", s):
+        k = min(n(m[1]), 31)
+        return today - timedelta(days=k - 1), k
+    if s == "this week":
+        return monday, today.weekday() + 1
+    if s in ("last week", "previous week"):
+        return monday - timedelta(days=7), 7
+    if m := re.fullmatch(num + r" weeks? ago", s):
+        return monday - timedelta(days=7 * n(m[1])), 7
+    if s in ("this weekend", "weekend", "last weekend", "past weekend", "this past weekend"):
+        saturday = today - timedelta(days=(today.weekday() - 5) % 7)   # most recent Saturday, today included
+        if s == "last weekend" and today.weekday() >= 5:
+            saturday -= timedelta(days=7)   # said on a weekend: the one before
+        return saturday, 2
+    if m := re.fullmatch(r"(last |this past |past |this )?(" + "|".join(WEEKDAYS) + ")", s):
+        back = (today.weekday() - WEEKDAYS[m[2]]) % 7
+        if back == 0 and m[1] in ("last ", "this past ", "past "):
+            back = 7
+        return today - timedelta(days=back), 1
+    if s == "this month":
+        return today.replace(day=1), today.day
+    if s in ("last month", "previous month"):
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end.day
+    if s in ("past month", "this past month", "last 30 days", "past 30 days"):
+        return today - timedelta(days=29), 30
+    return None
+
+
+def parse_span(text, today, days=1):
+    """(first day, number of days) from a calendar date (parse_day, covering `days`) or a relative one, which sets its
+    own length. Raises ValueError for anything else (an event such as "Sam's birthday")."""
+    try:
+        return parse_day(text, today), days
+    except ValueError:
+        span = relative_span(text, today)
+        if span is None:
+            raise
+        return span
 
 
 def forget_search_caches(chunks):
@@ -354,12 +427,21 @@ def build_server(notes):
             return {"note_id": note_id, "title": title.iloc[0] if len(title) else Path(note_id).stem,
                     "text": text[:MAX_NOTE_CHARS], "truncated": cut}
 
-    @server.tool(annotations=READ_ONLY)
+    # KB:DECISION today's date goes into ask_notes' description when the server starts, since the Modelfile's
+    # instructions are fixed; relative days are still worked out at call time (parse_span), so a chat left open past
+    # midnight stays right.
+    today = date.today()
+    ask_description = (
+        "A short answer from the user's notes, written by a local model, citing passages as [n]. Searches all "
+        "notes, or only: the notes dated on `day`, or the newest entry mentioning `mention` (a name or keyword; "
+        "`first`=true for the oldest). `day`: a calendar date (\"March 15\", \"2026-03-15\"; no year = the most "
+        "recent) with `days` to cover a span (max 31), or the user's own words for a relative one, passed as they "
+        "are: \"yesterday\", \"this past week\", \"last weekend\", \"last Tuesday\", \"3 days ago\", \"last month\". "
+        f"Today is {today.strftime('%A')}, {today.isoformat()}. Returns the answer, which notes were searched "
+        "(scope, with their dates), the citation check, and the sources.")
+
+    @server.tool(annotations=READ_ONLY, description=ask_description)
     def ask_notes(question: str, day: str = "", days: int = 1, mention: str = "", first: bool = False) -> Answer:
-        """A short answer from the user's notes, written by a local model, citing passages as [n]. Searches all
-        notes, or only: the notes dated on `day` ("March 15", "2026-03-15"; no year = the most recent; `days` to
-        cover a span, max 31), or the newest entry mentioning `mention` (a name or keyword; `first`=true for the
-        oldest). Returns the answer, which notes were searched (scope), the citation check, and the sources."""
         from journal_rag.generate import answer_question
         with notes.lock:
             refreshed = notes.refresh()
@@ -368,12 +450,14 @@ def build_server(notes):
             # KB:DECISION (§5.10, 2026-12-06) a question with a date in mind is the locked pipeline with one step
             # before it: pick the notes by date (a day, or the last/first entry naming something), then search and
             # answer only within them. Not evaluated: the question set has no date questions.
-            if day:
-                try:
-                    start = parse_day(day, date.today())
-                except ValueError as e:
-                    raise ToolError(str(e)) from None
-                end, inside, nearest = notes.on_date(start, max(1, min(int(days), 31)))
+            try:
+                start, days = parse_span(day, date.today(), max(1, min(int(days), 31))) if day.strip() else (None, 1)
+            except ValueError:
+                # KB:DECISION the chat model passed an event as `day` ("a birthday", "the trip"): search all notes, as
+                # if no day were given, rather than fail; the event's words are in the question anyway.
+                start, scope = None, f"all notes ({day!r} is not a calendar date)"
+            if start is not None:
+                end, inside, nearest = notes.on_date(start, days)
                 span = start.isoformat() + (f" to {end}" if end != start.isoformat() else "")
                 scope = f"notes dated {span} ({start.strftime('%A')})"
                 if not len(inside):

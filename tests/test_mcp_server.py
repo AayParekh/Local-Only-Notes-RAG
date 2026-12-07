@@ -201,6 +201,42 @@ def test_parse_day():
         mcp_server.parse_day("last Tuesday", today)
 
 
+def test_relative_span():
+    from datetime import date
+    wed = date(2026, 12, 9)   # a Wednesday
+    d = lambda m, dd: date(2026, m, dd)   # noqa: E731
+    cases = {"today": (d(12, 9), 1), "Yesterday": (d(12, 8), 1), "3 days ago": (d(12, 6), 1),
+             "this past week": (d(12, 3), 7), "the past week?": (d(12, 3), 7), "past 3 days": (d(12, 7), 3),
+             "the past few days": (d(12, 7), 3), "this week": (d(12, 7), 3), "last week": (d(11, 30), 7),
+             "2 weeks ago": (d(11, 23), 7), "last weekend": (d(12, 5), 2), "Tuesday": (d(12, 8), 1),
+             "on Tuesday": (d(12, 8), 1), "last Wednesday": (d(12, 2), 1), "wednesday": (d(12, 9), 1),
+             "this month": (d(12, 1), 9), "last month": (d(11, 1), 30), "past month": (d(11, 10), 30)}
+    for text, want in cases.items():
+        assert mcp_server.relative_span(text, wed) == want, text
+    sun = date(2026, 12, 6)
+    assert mcp_server.relative_span("this weekend", sun) == (d(12, 5), 2)
+    assert mcp_server.relative_span("last weekend", sun) == (d(11, 28), 2)
+    assert mcp_server.relative_span("Sam's birthday", wed) is None
+
+
+def test_parse_span():
+    from datetime import date
+    wed = date(2026, 12, 9)
+    assert mcp_server.parse_span("March 15", wed) == (date(2026, 3, 15), 1)
+    assert mcp_server.parse_span("June 2", wed, 7) == (date(2026, 6, 2), 7)
+    assert mcp_server.parse_span("this past week", wed, 1) == (date(2026, 12, 3), 7)   # sets its own length
+    with pytest.raises(ValueError):
+        mcp_server.parse_span("Sam's birthday party", wed)
+
+
+def test_ask_notes_description_has_today(server):
+    from datetime import date
+    async def go():
+        async with Client(server) as c:
+            return {t.name: t for t in (await c.list_tools()).tools}
+    assert f"Today is {date.today().strftime('%A')}, {date.today().isoformat()}" in asyncio.run(go())["ask_notes"].description
+
+
 @pytest.fixture
 def seen(monkeypatch):
     """Replaces the answer model; records which notes each ask_notes call searched."""
@@ -230,8 +266,9 @@ def test_ask_notes_scopes(server, seen):
 def test_ask_notes_day_without_notes_answers_without_the_model(server, seen):
     r = call(server, "ask_notes", {"question": "what happened?", "day": "2026-03-20"}).structured_content
     assert seen == [] and r["answer"] == "No notes are dated 2026-03-20. The nearest dates with notes: 2026-03-14 and 2026-04-02."
-    bad = call(server, "ask_notes", {"question": "what happened?", "day": "someday"})
-    assert bad.is_error and "YYYY-MM-DD" in bad.content[0].text
+    # an event passed as a day: searched over all notes instead of failing
+    r = call(server, "ask_notes", {"question": "what happened at the party?", "day": "Sam's birthday"})
+    assert not r.is_error and r.structured_content["scope"].startswith("all notes (") and len(seen[-1]) > 2
 
 
 def test_subset_search_caches_are_dropped(vault_dir, tmp_path, tok):
