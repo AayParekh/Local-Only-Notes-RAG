@@ -12,6 +12,7 @@ from journal_rag.generate import (
     SYSTEM_LIST,
     SYSTEM_V1,
     SYSTEM_V10,
+    SYSTEM_V11,
 )
 
 PASSAGES = ["Squat 100 kg for five reps.", "Bench press 70 kg."]
@@ -153,3 +154,12 @@ def test_one_quote_per_passage_is_enough():
     # v10's rule 4: later claims from a passage cite it without a quote
     answer = 'You squatted [1] "Squat 100 kg for five reps" and then went home [1].'
     assert check_citations(answer, PASSAGES) == []
+
+
+def test_v11_is_v10_with_v9s_quote_rule():
+    assert "4. With each citation, include a short exact quote from that passage" in SYSTEM_V11
+    assert "need only the number" not in SYSTEM_V11
+    assert SYSTEM_V11.split("2. ")[0] == SYSTEM_V10.split("2. ")[0]   # same length rule
+    chunks, hits = long_note(), [(2, 0.9), (4, 0.8)]
+    v9 = assemble_context({"prompt_version": "v9"}, chunks, hits, "fact")
+    assert assemble_context({"prompt_version": "v11"}, chunks, hits, "fact") == (SYSTEM_V11, *v9[1:])

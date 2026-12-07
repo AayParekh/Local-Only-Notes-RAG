@@ -153,6 +153,18 @@ SYSTEM_V10 = (
     "6. If passages conflict, say so and cite both. Never guess."
 )
 VARIANTS["v10"] = {**VARIANTS["v9"], "system": SYSTEM_V10}
+# KB:DECISION (§7 stage 5, item 11) v10 not adopted: judge a tie (-1.1, run 20261207T000718), citation checks 65.6% ->
+# 17.8%. Rule 4's "need only the number" read as "quotes optional": cites-without-any-quote replies 18 -> 54 of 90.
+
+# KB:SPEC (§7 stage 5, item 12, 2026-12-07) v11 = v10 with v9's quote rule back word for word ("With each citation,
+# include a short exact quote"), so rule 1's length by question is the only change from v9.
+SYSTEM_V11 = SYSTEM_V10.replace(
+    "4. The first time you cite a passage, include a short exact quote from it in double quotes, under 12 words, "
+    'like [2] "exact words from the passage". Later claims from the same passage need only the number.\n',
+    "4. With each citation, include a short exact quote from that passage "
+    'in double quotes, under 12 words, like [2] "exact words from the passage".\n', 1)
+assert SYSTEM_V11 != SYSTEM_V10
+VARIANTS["v11"] = {**VARIANTS["v9"], "system": SYSTEM_V11}
 
 
 def variant(cfg):
