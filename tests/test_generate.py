@@ -11,6 +11,7 @@ from journal_rag.generate import (
     note_window,
     SYSTEM_LIST,
     SYSTEM_V1,
+    SYSTEM_V10,
 )
 
 PASSAGES = ["Squat 100 kg for five reps.", "Bench press 70 kg."]
@@ -136,3 +137,19 @@ def test_v9_sends_top_note_whole_for_fact_route_only():
     assert passages[0].startswith("P0") and len(passages) == 2
     _, opinion, _ = assemble_context({"prompt_version": "v9"}, chunks, hits, "opinion")
     assert opinion == ["P2\n\nP3 see site", "Other note."]
+
+
+def test_v10_is_v9_with_its_own_rules():
+    chunks = long_note()
+    hits = [(2, 0.9), (4, 0.8)]
+    for label in ("fact", "opinion", ""):
+        v9 = assemble_context({"prompt_version": "v9"}, chunks, hits, label)
+        v10 = assemble_context({"prompt_version": "v10"}, chunks, hits, label)
+        assert v10[0] == SYSTEM_V10 and v10[1:] == v9[1:]   # same passages, new rules
+    assert assemble_context({"prompt_version": "v10"}, chunks, hits, "list")[0] == SYSTEM_LIST
+
+
+def test_one_quote_per_passage_is_enough():
+    # v10's rule 4: later claims from a passage cite it without a quote
+    answer = 'You squatted [1] "Squat 100 kg for five reps" and then went home [1].'
+    assert check_citations(answer, PASSAGES) == []

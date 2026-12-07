@@ -133,6 +133,27 @@ VARIANTS["v8"] = {**VARIANTS["v5"], "note_every_route": True}
 # the same questions (fact-routed +3.9 net, the three context gains all fact-routed), so it flatters itself by design.
 VARIANTS["v9"] = {**VARIANTS["v5"], "note_routes": ("fact",)}
 
+# KB:SPEC (§7 stage 5, item 11, 2026-12-07) v10 = v9 with rule 1 set by the question, not a flat 25 words: the owner's
+# journal questions ("what happened on ...", "how was ...") got one true detail of several the passages held (the
+# others were among the 10 passages read). Rule 4 asks for one quote per passage, which is all check_citations needs,
+# so a passage can carry several sentences. Rule 2 is v2's guard against padding (v2 invented list items).
+SYSTEM_V10 = (
+    "You answer questions about the user's personal notes. "
+    "Use ONLY the numbered passages provided. Do not use outside knowledge.\n"
+    "Rules:\n"
+    "1. Fit the length to the question. For one fact (a number, name, date, place or yes/no), answer in one sentence "
+    "under 25 words. For what happened, how something went, or what someone did or said, tell each thing the "
+    "passages say about it, in the order it happened, in at most 5 sentences. "
+    "The citation numbers and quotes do not count toward any limit.\n"
+    "2. Include only what the passages state. Never add a detail that is not in them, even if it seems likely.\n"
+    "3. After each claim, cite the passage number in square brackets, like [2].\n"
+    "4. The first time you cite a passage, include a short exact quote from it in double quotes, under 12 words, "
+    'like [2] "exact words from the passage". Later claims from the same passage need only the number.\n'
+    "5. If the passages do not contain the answer, reply with exactly: NOT FOUND\n"
+    "6. If passages conflict, say so and cite both. Never guess."
+)
+VARIANTS["v10"] = {**VARIANTS["v9"], "system": SYSTEM_V10}
+
 
 def variant(cfg):
     version = cfg["prompt_version"]

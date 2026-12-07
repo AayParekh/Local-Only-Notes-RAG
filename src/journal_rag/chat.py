@@ -447,6 +447,8 @@ def add_source_args(ap):
     src.add_argument("--dayone", nargs="?", const="app", metavar="CLI", help="Day One's entries, through its MCP")
     ap.add_argument("--index-dir", help="where the index is kept (default ~/.cache/journal-rag/<source>)")
     ap.add_argument("--answer-model", help="Ollama model for answers (default: config.yaml llm_model)")
+    ap.add_argument("--prompt-version", help="answer prompt, a key of generate.VARIANTS "
+                                             "(default: config.yaml prompt_version)")
     ap.add_argument("--router-model", help="Ollama model that names the target of last/first/how-often questions "
                                            "(default: the answer model, so one copy is loaded)")
 
@@ -475,6 +477,10 @@ def open_notes(ap, args):
     cfg = load_server_config(index_dir)
     if args.answer_model:
         cfg["llm_model"] = args.answer_model
+    if args.prompt_version:
+        cfg["prompt_version"] = args.prompt_version
+    from journal_rag.generate import variant
+    variant(cfg)   # an unknown version stops here, not at the first question
     router = args.router_model or cfg["llm_model"]
     from journal_rag.generate import check_local
     check_local(cfg["llm_model"])
@@ -484,7 +490,7 @@ def open_notes(ap, args):
     notes = Notes(source, index_dir, cfg)
     stats = notes.vault.refresh()   # a source that cannot be read keeps the saved index (stats["stale"])
     print(f"{stats['notes']} notes indexed" + (f" (not re-read: {stats['stale']})" if stats.get("stale") else "")
-          + f"; answers by {cfg['llm_model']}. Today is {date.today():%A, %Y-%m-%d}.", file=sys.stderr)
+          + f"; answers by {cfg['llm_model']} (prompt {cfg['prompt_version']}). Today is {date.today():%A, %Y-%m-%d}.", file=sys.stderr)
     return notes, router, stats
 
 

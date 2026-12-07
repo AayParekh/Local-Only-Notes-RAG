@@ -146,7 +146,7 @@ $("new").addEventListener("click", () => {
 
 fetch("/info").then((r) => r.json()).then((i) => {
   ratings = i.ratings || null;
-  $("meta").textContent = `${i.notes} notes · answers by ${i.model} · ${i.today}` +
+  $("meta").textContent = `${i.notes} notes · answers by ${i.model} (prompt ${i.prompt}) · ${i.today}` +
     (i.stale ? " · not re-read, may be out of date" : "");
   $("cost").textContent = i.summary || "";
 }).catch(() => { $("meta").textContent = "server not reachable"; });

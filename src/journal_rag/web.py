@@ -177,6 +177,7 @@ def main():
     Handler.notes, Handler.router, Handler.port = notes, router, args.port
     Handler.index_dir, Handler.commit = notes.vault.index_dir, git_commit()   # the code this server runs
     Handler.info = {"notes": stats["notes"], "model": notes.cfg["llm_model"], "router": router,
+                    "prompt": notes.cfg["prompt_version"],
                     "today": f"{date.today():%A, %Y-%m-%d}", "stale": stats.get("stale", "")}
     server = ThreadingHTTPServer((HOST, args.port), Handler)
     url = f"http://{HOST}:{args.port}/"
