@@ -139,6 +139,15 @@ def test_tools_listed_read_only(server):
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
+def test_tools_can_be_limited(vault_dir, tmp_path, tok, fake_query):
+    notes = mcp_server.Notes(FolderSource(vault_dir), tmp_path / "index", dict(CFG), model=object(),
+                             embed_docs=fake_embed, tok=tok)
+    async def go():
+        async with Client(mcp_server.build_server(notes, mcp_server.CHAT_TOOLS)) as c:
+            return {t.name for t in (await c.list_tools()).tools}
+    assert asyncio.run(go()) == {"ask_notes", "mentions_by_date"}
+
+
 def test_search_notes_ranks_the_right_note(server):
     r = call(server, "search_notes", {"query": "back squat kg", "k": 3})
     assert not r.is_error
@@ -259,8 +268,13 @@ def test_ask_notes_scopes(server, seen):
     assert r["sources"][0]["note_id"] == "Daily/2026-04-02.md"
     r = call(server, "ask_notes", {"question": "what happened?", "day": "2026-03-14", "days": 30}).structured_content
     assert seen[-1] == ["Daily/2026-03-14.md", "Daily/2026-04-02.md"] and "2026-03-14 to 2026-04-12" in r["scope"]
-    r = call(server, "ask_notes", {"question": "what did I lift the last time I squatted?", "mention": "squat"})
-    assert seen[-1] == ["Daily/2026-04-02.md"] and "newest note mentioning 'squat'" in r.structured_content["scope"]
+    r = call(server, "ask_notes", {"question": "what did I lift the last time I squatted?", "last_time_of": "squat"})
+    assert seen[-1] == ["Daily/2026-04-02.md"]
+    assert r.structured_content["scope"].startswith("the last time: 1 note dated 2026-04-02 mentioning 'squat'")
+    r = call(server, "ask_notes", {"question": "the first time I squatted?", "first_time_of": "squats"})
+    assert seen[-1] == ["Daily/2026-04-02.md"]   # the only dated note that mentions squats; undated ones come last
+    r = call(server, "ask_notes", {"question": "?", "last_time_of": "zebra"}).structured_content
+    assert r["answer"] == "No note mentions 'zebra'." and r["sources"] == []
 
 
 def test_ask_notes_day_without_notes_answers_without_the_model(server, seen):
@@ -298,5 +312,7 @@ def test_server_starts_without_loading_torch():
 
 def test_modelfile_system_is_the_server_instructions():
     # oterm drops MCP server instructions, so the chat model gets them from the Modelfile's SYSTEM instead
-    text = (Path(__file__).parent.parent / "ollama" / "gemma4-notes.Modelfile").read_text()
-    assert text.split('SYSTEM """', 1)[1].rsplit('"""', 1)[0] == mcp_server.INSTRUCTIONS
+    files = sorted((Path(__file__).parent.parent / "ollama").glob("*.Modelfile"))
+    assert len(files) >= 2
+    for f in files:
+        assert f.read_text().split('SYSTEM """', 1)[1].rsplit('"""', 1)[0] == mcp_server.INSTRUCTIONS, f.name

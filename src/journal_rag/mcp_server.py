@@ -119,16 +119,18 @@ Never answer those from general knowledge, even when a name is familiar (a museu
   Sam?"), pass only the question. With a date in mind, also pass ONE of:
     day: a date the user wrote, in their words: "what happened on March 15?" -> day="March 15"; "the week of
          June 2" -> day="June 2", days=7; "what did I do this past week?" -> day="this past week"; also
-         "yesterday", "last weekend", "last Tuesday", "3 days ago", "last month". Do not work out dates yourself:
+         "today", "yesterday", "last weekend", "last Tuesday", "3 days ago", "the past few days", "last month"
+         ("what did I do today?" -> day="today"). Do not work out dates yourself:
          the tool does. An event is not a date: "what happened at Sam's birthday party?" or "on the trip to
          Lisbon" -> no day, just the question.
-    mention: the person, place or thing whose LAST time is asked about: "what did I talk about the last time I saw
-         Sam?" -> mention="Sam"; "when did I last go climbing?" -> mention="climbing". Add first=true for a FIRST
-         time. The answer then comes from that one entry; `scope` names it and its date: give that date.
-- mentions_by_date: only to list dates or count: "every time I saw Sam", "how often did I mention running?". Pass
-  only the name or keyword. Results are sorted by date, newest first; give each result's `date` as it is.
-- search_notes: when the user asks to see passages or quotes, or ask_notes found nothing and the user asks to look
-  harder. It returns ranked passages; read_note gives a whole note by its note_id.
+    last_time_of: for "the LAST time" or "when did I last": the person, place or thing. "What did I talk about
+         the last time I saw Sam?" -> last_time_of="Sam"; "when did I last go climbing?" -> last_time_of="climbing".
+    first_time_of: for "the FIRST time" or "when did I first": "when did I first meet Maya?" -> first_time_of="Maya".
+    The answer then comes from that day's entry; `scope` names it and its date: give that date.
+- mentions_by_date: only to list every date or count: "every time I saw Sam", "how often did I mention running?".
+  Not for a last or first time (use ask_notes). Results are sorted by date, newest first; give each `date` as is.
+- search_notes (if offered): when the user asks to see passages or quotes, or ask_notes found nothing and the user
+  asks to look harder. It returns ranked passages; read_note gives a whole note by its note_id.
 Dates: give each note's date exactly as its `date` field, title or scope says; never work a date out from the text.
 Answer only from what the tools return. If nothing relevant comes back, say the notes do not seem to cover it.
 Never claim a note says something it does not; quote it when exactness matters. If a result has a warning, tell the
@@ -351,6 +353,21 @@ class Notes:
         order.sort(key=lambda n: -len(found.get(n, ())))   # some words: the most words first; stable keeps dates
         return match, len(best), others, [(best[n][1], sorted(given[s] for s in found.get(n, ()))) for n in order[:k]]
 
+    def time_of(self, words, oldest):
+        """(note ids, their date, matched words) for the last (or first) time the words are mentioned, else None.
+        Deterministic: keywords -> notes holding all of them (else the most) -> sorted by date -> newest (oldest)."""
+        # KB:DECISION (2026-12-06) every matching note on that date, not one: a day can have several entries, and
+        # which of them came first in the index is arbitrary.
+        match, _, _, picks = self.mentions(words, oldest, MAX_K)
+        if match == "similar meaning":
+            return None
+        c = self.vault.chunks
+        i0, matched = picks[0]
+        when = c.at[i0, "date"]
+        if not when:
+            return [c.at[i0, "note_id"]], "", matched
+        return [c.at[i, "note_id"] for i, m in picks if c.at[i, "date"] == when and m == matched], when, matched
+
     def on_date(self, start, days):
         """(notes dated start .. start+days-1, oldest first; nearest dated notes before/after when there are none)."""
         end = (start + timedelta(days=days - 1)).isoformat()
@@ -380,7 +397,15 @@ def warning(stats):
     return f"the notes could not be re-read, so results may be out of date ({stats['stale']})" if stats["stale"] else ""
 
 
-def build_server(notes):
+TOOLS = ["ask_notes", "mentions_by_date", "search_notes", "read_note"]
+# KB:DECISION (2026-12-06, tool_route_eval) a chat offers only ask_notes and mentions_by_date by default: with all four
+# tools gemma4:e4b routed 35/44 made-up questions right and sent plain questions to search_notes, skipping the locked
+# pipeline; with these two, 42/44. --tools all offers the rest (search_notes, read_note) again.
+CHAT_TOOLS = ["ask_notes", "mentions_by_date"]
+
+
+def build_server(notes, tools=None):
+    """The MCP server; `tools` limits which are offered (default all of TOOLS)."""
     server = MCPServer("notes", instructions=INSTRUCTIONS, log_level="WARNING")   # INFO logs every Ollama request
 
     @server.tool(annotations=READ_ONLY)
@@ -405,8 +430,9 @@ def build_server(notes):
 
     @server.tool(annotations=READ_ONLY)
     def mentions_by_date(words: str, oldest_first: bool = False, k: int = 10) -> Mentions:
-        """Notes that mention a name, place or keyword, sorted by date (newest first unless oldest_first). For
-        "when did I last / first ..." and "how often ..." questions. `words`: just the name or keyword, e.g.
+        """Every note that mentions a name, place or keyword, sorted by date (newest first unless oldest_first): to
+        list every date or count ("how often ..."). For the last or first time, use ask_notes with last_time_of or
+        first_time_of instead. `words`: just the name or keyword, e.g.
         "Sam" or "climbing". Returns the match kind, how many notes matched, and the first k (max 30)."""
         from journal_rag.generate import clean_links
         with notes.lock:
@@ -440,15 +466,17 @@ def build_server(notes):
     today = date.today()
     ask_description = (
         "A short answer from the user's notes, written by a local model, citing passages as [n]. Searches all "
-        "notes, or only: the notes dated on `day`, or the newest entry mentioning `mention` (a name or keyword; "
-        "`first`=true for the oldest). `day`: a calendar date (\"March 15\", \"2026-03-15\"; no year = the most "
+        "notes, or only: the notes dated on `day`; the latest entry naming `last_time_of` (a person, place or "
+        "thing, for \"the last time I...\"); or the earliest entry naming `first_time_of` (for \"the first time "
+        "I...\"). `day`: a calendar date (\"March 15\", \"2026-03-15\"; no year = the most "
         "recent) with `days` to cover a span (max 31), or the user's own words for a relative one, passed as they "
         "are: \"yesterday\", \"this past week\", \"last weekend\", \"last Tuesday\", \"3 days ago\", \"last month\". "
         f"Today is {today.strftime('%A')}, {today.isoformat()}. Returns the answer, which notes were searched "
         "(scope, with their dates), the citation check, and the sources.")
 
     @server.tool(annotations=READ_ONLY, description=ask_description)
-    def ask_notes(question: str, day: str = "", days: int = 1, mention: str = "", first: bool = False) -> Answer:
+    def ask_notes(question: str, day: str = "", days: int = 1, last_time_of: str = "",
+                  first_time_of: str = "") -> Answer:
         from journal_rag.generate import answer_question
         with notes.lock:
             refreshed = notes.refresh()
@@ -473,15 +501,17 @@ def build_server(notes):
                             "scope": scope, "citation_check": "none", "problems": [], "sources": [],
                             "warning": warning(refreshed)}
                 ids = list(inside.index)
-            elif mention.strip():
-                match, _, _, picks = notes.mentions(mention, first, 1)
-                if match == "similar meaning":
-                    return {"answer": f"No note mentions {mention!r}.", "scope": f"notes mentioning {mention!r}",
+            elif (last_time_of or first_time_of).strip():
+                oldest = not last_time_of.strip()
+                target = (first_time_of if oldest else last_time_of).strip()
+                picked = notes.time_of(target, oldest)
+                if picked is None:
+                    return {"answer": f"No note mentions {target!r}.", "scope": f"notes mentioning {target!r}",
                             "citation_check": "none", "problems": [], "sources": [], "warning": warning(refreshed)}
-                i, matched = picks[0]
-                ids = [v.chunks.at[i, "note_id"]]
-                scope = (f"the {'oldest' if first else 'newest'} note mentioning {mention!r}: "
-                         f"{v.chunks.at[i, 'title']} (matched {', '.join(matched)})")
+                ids, when, matched = picked
+                scope = (f"the {'first' if oldest else 'last'} time: {len(ids)} note{'s' if len(ids) > 1 else ''} "
+                         f"dated {when or 'undated'} mentioning {target!r} (matched {', '.join(matched)}): "
+                         + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
             chunks, vecs = v.chunks, v.vecs
             if ids is not None:
                 keep = chunks["note_id"].isin(ids).to_numpy()
@@ -507,6 +537,9 @@ def build_server(notes):
             return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
                     "problems": problems, "sources": sources, "warning": warning(refreshed)}
 
+    for name in TOOLS:
+        if tools is not None and name not in tools:
+            server.remove_tool(name)
     return server
 
 
@@ -529,9 +562,15 @@ def main():
                      help="index Day One's entries through its MCP server (optionally the path to its `dayone` CLI)")
     ap.add_argument("--index-dir", help="where the index is kept (default ~/.cache/journal-rag/<source>)")
     ap.add_argument("--build", action="store_true", help="build or update the index, print counts, and exit")
+    ap.add_argument("--tools", nargs="+", default=CHAT_TOOLS, metavar="TOOL",
+                    help=f"tools to offer, or 'all' (default: {' '.join(CHAT_TOOLS)}; all: {' '.join(TOOLS)})")
     ap.add_argument("--answer-model", help="Ollama model for ask_notes (default: config.yaml llm_model). Use the "
                                            "chat client's model name so Ollama keeps one copy loaded")
     args = ap.parse_args()
+    tools = None if "all" in args.tools else args.tools
+    unknown = set(tools or []) - set(TOOLS)
+    if unknown:
+        ap.error(f"unknown tools: {', '.join(sorted(unknown))} (choose from {', '.join(TOOLS)})")
 
     if args.dayone:
         from journal_rag.dayone import APP_CLI, DayOneSource
@@ -571,7 +610,7 @@ def main():
     # (load_model, tqdm) cannot corrupt it; nothing may print before run() starts, so models load on the first call.
     notes = Notes(source, index_dir, cfg)
     log(f"serving over stdio; the saved index holds {notes.vault.chunks['note_id'].nunique()} notes")
-    build_server(notes).run("stdio")
+    build_server(notes, tools).run("stdio")
 
 
 if __name__ == "__main__":

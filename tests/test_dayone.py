@@ -12,7 +12,7 @@ from mcp import Client
 import pytest
 from test_mcp_server import CFG, CountingEmbed, fake_embed
 
-from journal_rag import dayone, mcp_server, search
+from journal_rag import dayone, generate, mcp_server, search
 from journal_rag.dayone import DayOneSource, entry_title
 from journal_rag.vault import Vault
 
@@ -149,3 +149,27 @@ def test_mentions_by_date_over_day_one(entries_file, tmp_path, tok, monkeypatch)
     assert both["others"] == 118 - len(piranesi)   # 118 readable entries say "today" (not the photo)
     none = asyncio.run(go({"words": "zebra"}))
     assert none["match"] == "similar meaning"
+
+
+def test_last_time_of_takes_every_entry_on_that_day(entries_file, tmp_path, tok, monkeypatch):
+    monkeypatch.setattr(search, "embed_query", lambda model, q, name: fake_embed([q])[0])
+    calls = []
+
+    def fake_answer(question, cfg, model, chunks, vecs):
+        calls.append(sorted(set(chunks["note_id"])))
+        return "x [1]", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
+    monkeypatch.setattr(generate, "answer_question", fake_answer)
+    es = make_entries()
+    newest = next(e for e in es if "Piranesi" in e["body"])
+    twin = {**newest, "id": "F" * 32, "body": "# Evening\n\nFinished Piranesi tonight.",
+            "date": newest["date"].replace("T14:", "T23:")}   # later the same local day
+    entries_file.write_text(json.dumps(es + [twin]))
+    notes = mcp_server.Notes(source(entries_file), tmp_path / "index", dict(CFG), model=object(),
+                             embed_docs=fake_embed, tok=tok)
+
+    async def go(args):
+        async with Client(mcp_server.build_server(notes)) as c:
+            return (await c.call_tool("ask_notes", args)).structured_content
+    r = asyncio.run(go({"question": "what did I think of Piranesi the last time?", "last_time_of": "Piranesi"}))
+    assert calls[-1] == sorted([newest["id"], twin["id"]])
+    assert r["scope"].startswith(f"the last time: 2 notes dated {dayone.entry_day(newest)}")

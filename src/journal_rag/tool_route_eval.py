@@ -1,6 +1,6 @@
 """tool_route_eval.py - which chat model picks the right notes tool and arguments (spec §5.10).
 
-    uv run python -m journal_rag.tool_route_eval                         # lfm3 (think off/on), qwen2.5:1.5b, gemma4:e4b
+    uv run python -m journal_rag.tool_route_eval                         # lfm3:1.7b and gemma4:e4b, thinking off
     uv run python -m journal_rag.tool_route_eval --models lfm3:1.7b --show-fails
 
 The chat client's model (oterm's) only routes: it picks a tool and its arguments, and ask_notes' locked pipeline
@@ -26,7 +26,10 @@ from journal_rag import generate, mcp_server
 from journal_rag.vault import FolderSource
 
 PREFIX = "notes_"   # oterm prefixes each tool with its server's name
-DEFAULT_RUNS = ["lfm3:1.7b", "lfm3:1.7b+think", "qwen2.5:1.5b", "gemma4:e4b"]
+DEFAULT_RUNS = ["lfm3:1.7b", "gemma4:e4b"]
+# KB:DECISION (2026-12-06) results with ask_notes + mentions_by_date offered (the server's default): gemma4:e4b 44/44
+# (after instruction fixes drawn from these same questions, so flattering), lfm3:1.7b 38/44 (first time 1/4). With all
+# four tools: e4b 35/44, lfm3 26/44. lfm3 with thinking 28/44 at 8.9 s median; qwen2.5:1.5b 3/44 (rarely calls a tool).
 
 ALL = ("all",)
 SEARCH = ("search",)
@@ -125,9 +128,11 @@ def outcome_of(call, today):
                 return ("day", start.isoformat(), days)
             except (ValueError, TypeError):
                 pass   # the server searches all notes then, unless a mention narrows it
-        m = str(args.get("mention") or "").strip()
-        if m and mcp_server.keyword_stems(m):
-            return ("mention", frozenset(mcp_server.keyword_stems(m)), bool(args.get("first")))
+        last_of = str(args.get("last_time_of") or "").strip()
+        first_of = str(args.get("first_time_of") or "").strip()
+        target, oldest = (last_of, False) if last_of else (first_of, True)
+        if target and mcp_server.keyword_stems(target):
+            return ("mention", frozenset(mcp_server.keyword_stems(target)), oldest)
         return ALL
     if name == "mentions_by_date":
         return ("list", frozenset(mcp_server.keyword_stems(str(args.get("words") or ""))))
@@ -194,9 +199,13 @@ def main():
     ap.add_argument("--models", nargs="+", default=DEFAULT_RUNS,
                     help="Ollama models; add +think to turn thinking on (default: off where a model has it)")
     ap.add_argument("--show-fails", action="store_true", help="print each wrong call")
+    ap.add_argument("--tools", nargs="+", help="offer only these tools (as oterm's per-chat tool switches would), "
+                                               "e.g. ask_notes mentions_by_date; questions for the others then fail")
     args = ap.parse_args()
     today = date.today()
     tools = asyncio.run(tool_specs())
+    if args.tools:
+        tools = [t for t in tools if t["function"]["name"].removeprefix(PREFIX) in args.tools]
     print(f"{len(QUESTIONS)} questions, today {today} ({today.strftime('%A')}); tools: "
           + ", ".join(t["function"]["name"] for t in tools))
     for spec in args.models:
