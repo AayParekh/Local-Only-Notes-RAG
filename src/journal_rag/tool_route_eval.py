@@ -204,15 +204,52 @@ def run(spec, tools, today, show_fails):
     return right
 
 
+def chat_outcome(r):
+    """chat.route()'s result in the forms resolve() gives."""
+    if r[0] == "day":
+        return ("day", r[1].isoformat(), r[2])
+    if r[0] in ("last", "first"):
+        return ("mention", frozenset(mcp_server.keyword_stems(r[1])), r[0] == "first")
+    if r[0] == "count":
+        return ("list", frozenset(mcp_server.keyword_stems(r[1])))
+    return ALL
+
+
+def run_chat(model, today, show_fails):
+    """Score chat.route (date rules, then a schema-forced model for last/first/count) on the same questions."""
+    from journal_rag import chat
+    generate.check_local(model)
+    right, fails, times = 0, [], []
+    for cat, q, accept in QUESTIONS:
+        t0 = time.perf_counter()
+        got = chat_outcome(chat.route(q, today, model))
+        times.append(time.perf_counter() - t0)
+        ok = got in {resolve(a, today) for a in accept}
+        right += ok
+        if not ok:
+            fails.append((cat, q, got))
+    times.sort()
+    print(f"\nchat.route {model:18} {right}/{len(QUESTIONS)} right   median {times[len(times) // 2]:.2f} s, "
+          f"slowest {times[-1]:.1f} s per question")
+    if show_fails:
+        for cat, q, got in fails:
+            print(f"    x [{cat}] {q}\n        -> {got}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--models", nargs="+", default=DEFAULT_RUNS,
                     help="Ollama models; add +think to turn thinking on (default: off where a model has it)")
     ap.add_argument("--show-fails", action="store_true", help="print each wrong call")
+    ap.add_argument("--chat", action="store_true", help="score chat.route (the terminal chat's routing) instead")
     ap.add_argument("--tools", nargs="+", help="offer only these tools (as oterm's per-chat tool switches would), "
                                                "e.g. ask_notes mentions_by_date; questions for the others then fail")
     args = ap.parse_args()
     today = date.today()
+    if args.chat:
+        for model in args.models:
+            run_chat(model.partition("+")[0], today, args.show_fails)
+        return
     tools = asyncio.run(tool_specs())
     if args.tools:
         tools = [t for t in tools if t["function"]["name"].removeprefix(PREFIX) in args.tools]

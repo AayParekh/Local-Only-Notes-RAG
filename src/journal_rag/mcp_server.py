@@ -183,7 +183,7 @@ def relative_span(text, today):
     """(first day, number of days) for a date relative to today, else None. Read on the server, so the chat model
     passes the user's words ("this past week") and never does date arithmetic.
       today, yesterday, N days ago          one day
-      this past week, past N days           the last 7 (N) days, today included
+      this past week, past N days / weeks   the last 7 (N, 7N up to 31) days, today included
       this week / last week, N weeks ago    calendar weeks, Monday to Sunday (this week: Monday to today)
       this / last weekend                   the most recent Saturday and Sunday (last: the one before this one)
       Tuesday / last Tuesday                the most recent Tuesday on or before today / before today
@@ -205,6 +205,9 @@ def relative_span(text, today):
         return today - timedelta(days=6), 7
     if m := re.fullmatch(r"(?:this )?(?:past|last) " + num + r" days", s):
         k = min(n(m[1]), 31)
+        return today - timedelta(days=k - 1), k
+    if m := re.fullmatch(r"(?:this )?(?:past|last) " + num + r" weeks", s):
+        k = min(7 * n(m[1]), 31)
         return today - timedelta(days=k - 1), k
     if s == "this week":
         return monday, today.weekday() + 1
@@ -269,7 +272,12 @@ def forget_search_caches(chunks):
         del search._bm25_cache[key]
 
 
+LOG = True   # chat.py turns the server's progress lines off
+
+
 def log(msg):
+    if not LOG:
+        return
     # KB:PRIVACY (§2, §5.10) stderr gets counts and timings only: never a query, a title or note text.
     print(f"[journal-rag] {msg}", file=sys.stderr, flush=True)
 
@@ -357,6 +365,60 @@ class Notes:
         order.sort(key=lambda n: -len(found.get(n, ())))   # some words: the most words first; stable keeps dates
         return match, len(best), others, [(best[n][1], sorted(given[s] for s in found.get(n, ()))) for n in order[:k]]
 
+    def answer(self, question, span=None, target="", oldest=False, warn="", scope=None):
+        """The locked pipeline's answer (an Answer dict), over all notes, the notes dated in `span` (first day,
+        number of days), or the entries of the last (oldest: first) day mentioning `target`. Call under self.lock,
+        after refresh(). Raises AnswerFailed when the answer model cannot run."""
+        from journal_rag.generate import answer_question
+        # KB:DECISION (§5.10, 2026-12-06) a question with a date in mind is the locked pipeline with one step before
+        # it: pick the notes by date (a day, or the last/first entry naming something), then search and answer only
+        # within them. Not evaluated on the journal: its question set has no date questions.
+        v = self.vault
+        ids, scope = None, scope or "all notes"
+        nothing = {"citation_check": "none", "problems": [], "sources": [], "warning": warn}
+        if span is not None:
+            start, days = span
+            end, inside, nearest = self.on_date(start, days)
+            when = start.isoformat() + (f" to {end}" if end != start.isoformat() else "")
+            scope = f"notes dated {when} ({start.strftime('%A')})"
+            if not len(inside):
+                near = " and ".join(nearest) or "none"
+                return {"answer": f"No notes are dated {when}. The nearest dates with notes: {near}.",
+                        "scope": scope, **nothing}
+            ids = list(inside.index)
+        elif target:
+            picked = self.time_of(target, oldest)
+            if picked is None:
+                return {"answer": f"No note mentions {target!r}.", "scope": f"notes mentioning {target!r}", **nothing}
+            ids, when, matched = picked
+            scope = (f"the {'first' if oldest else 'last'} time: {len(ids)} note{'s' if len(ids) > 1 else ''} "
+                     f"dated {when or 'undated'} mentioning {target!r} (matched {', '.join(matched)}): "
+                     + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
+        chunks, vecs = v.chunks, v.vecs
+        if ids is not None:
+            keep = chunks["note_id"].isin(ids).to_numpy()
+            chunks, vecs = chunks[keep].reset_index(drop=True), vecs[keep]
+        try:
+            if ids is not None:
+                forget_search_caches(chunks)   # a stale entry for a freed table could share this id
+            text, _, _, problems, label, stats = answer_question(question, self.cfg, self.model(), chunks, vecs)
+        except SystemExit as e:   # generate.check_local exits on a cloud, remote or missing model
+            raise AnswerFailed(f"answer model refused: {e}") from None
+        except Exception as e:    # Ollama not running, model not pulled, timeout
+            raise AnswerFailed(f"local answer model failed ({type(e).__name__}): {e}. "
+                               f"Is Ollama running with {self.cfg['llm_model']} pulled?") from None
+        finally:
+            if ids is not None:
+                forget_search_caches(chunks)
+        titles = dict(zip(v.chunks["note_id"], v.chunks["title"]))
+        cited = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
+        sources = [{"passage": n, "note_id": nid, "title": titles.get(nid, ""), "cited": n in cited}
+                   for n, nid in enumerate(stats["notes"], 1)]
+        log(f"answer: {len(sources)} passages from {len(ids) if ids is not None else 'all'} notes, "
+            f"citations {'ok' if not problems else 'flagged'}, {stats['wall_s']:.1f} s")
+        return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
+                "problems": problems, "sources": sources, "warning": warn}
+
     def time_of(self, words, oldest):
         """(note ids, their date, matched words) for the last (or first) time the words are mentioned, else None.
         Deterministic: keywords -> notes holding all of them (else the most) -> sorted by date -> newest (oldest)."""
@@ -395,6 +457,10 @@ class Notes:
             order = rows["chunk_id"].map(lambda s: int(s.rsplit("#", 1)[1]))
             text = join_chunks(rows.assign(_n=order).sort_values("_n")["text"].tolist()) if len(rows) else None
         return text
+
+
+class AnswerFailed(Exception):
+    """The local answer model could not run (refused as not local, Ollama down, model missing)."""
 
 
 def warning(stats):
@@ -481,65 +547,21 @@ def build_server(notes, tools=None):
     @server.tool(annotations=READ_ONLY, description=ask_description)
     def ask_notes(question: str, day: str = "", days: int = 1, last_time_of: str = "",
                   first_time_of: str = "") -> Answer:
-        from journal_rag.generate import answer_question
         with notes.lock:
             refreshed = notes.refresh()
-            v = notes.vault
-            ids, scope = None, "all notes"
-            # KB:DECISION (§5.10, 2026-12-06) a question with a date in mind is the locked pipeline with one step
-            # before it: pick the notes by date (a day, or the last/first entry naming something), then search and
-            # answer only within them. Not evaluated: the question set has no date questions.
+            scope = None
             try:
-                start, days = parse_span(day, date.today(), max(1, min(int(days), 31))) if day.strip() else (None, 1)
+                span = parse_span(day, date.today(), max(1, min(int(days), 31))) if day.strip() else None
             except ValueError:
                 # KB:DECISION the chat model passed an event as `day` ("a birthday", "the trip"): search all notes, as
                 # if no day were given, rather than fail; the event's words are in the question anyway.
-                start, scope = None, f"all notes ({day!r} is not a calendar date)"
-            if start is not None:
-                end, inside, nearest = notes.on_date(start, days)
-                span = start.isoformat() + (f" to {end}" if end != start.isoformat() else "")
-                scope = f"notes dated {span} ({start.strftime('%A')})"
-                if not len(inside):
-                    near = " and ".join(nearest) or "none"
-                    return {"answer": f"No notes are dated {span}. The nearest dates with notes: {near}.",
-                            "scope": scope, "citation_check": "none", "problems": [], "sources": [],
-                            "warning": warning(refreshed)}
-                ids = list(inside.index)
-            elif (last_time_of or first_time_of).strip():
-                oldest = not last_time_of.strip()
-                target = (first_time_of if oldest else last_time_of).strip()
-                picked = notes.time_of(target, oldest)
-                if picked is None:
-                    return {"answer": f"No note mentions {target!r}.", "scope": f"notes mentioning {target!r}",
-                            "citation_check": "none", "problems": [], "sources": [], "warning": warning(refreshed)}
-                ids, when, matched = picked
-                scope = (f"the {'first' if oldest else 'last'} time: {len(ids)} note{'s' if len(ids) > 1 else ''} "
-                         f"dated {when or 'undated'} mentioning {target!r} (matched {', '.join(matched)}): "
-                         + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
-            chunks, vecs = v.chunks, v.vecs
-            if ids is not None:
-                keep = chunks["note_id"].isin(ids).to_numpy()
-                chunks, vecs = chunks[keep].reset_index(drop=True), vecs[keep]
+                span, scope = None, f"all notes ({day!r} is not a calendar date)"
+            oldest = not last_time_of.strip()
+            target = (first_time_of if oldest else last_time_of).strip()
             try:
-                if ids is not None:
-                    forget_search_caches(chunks)   # a stale entry for a freed table could share this id
-                text, _, _, problems, label, stats = answer_question(question, notes.cfg, notes.model(), chunks, vecs)
-            except SystemExit as e:   # generate.check_local exits on a cloud, remote or missing model
-                raise ToolError(f"answer model refused: {e}") from None
-            except Exception as e:    # Ollama not running, model not pulled, timeout
-                raise ToolError(f"local answer model failed ({type(e).__name__}): {e}. "
-                                f"Is Ollama running with {notes.cfg['llm_model']} pulled?") from None
-            finally:
-                if ids is not None:
-                    forget_search_caches(chunks)
-            titles = dict(zip(v.chunks["note_id"], v.chunks["title"]))
-            cited = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
-            sources = [{"passage": n, "note_id": nid, "title": titles.get(nid, ""), "cited": n in cited}
-                       for n, nid in enumerate(stats["notes"], 1)]
-            log(f"ask_notes: {len(sources)} passages from {len(ids) if ids is not None else 'all'} notes, "
-                f"citations {'ok' if not problems else 'flagged'}, {stats['wall_s']:.1f} s")
-            return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
-                    "problems": problems, "sources": sources, "warning": warning(refreshed)}
+                return notes.answer(question, span, target, oldest, warning(refreshed), scope)
+            except AnswerFailed as e:
+                raise ToolError(str(e)) from None
 
     for name in TOOLS:
         if tools is not None and name not in tools:
