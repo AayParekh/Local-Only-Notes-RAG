@@ -187,3 +187,16 @@ def test_v13_uses_the_length_rule_for_opinion_routed_questions_only():
     for label in ("fact", "opinion", "list"):
         a, b = (assemble_context({"prompt_version": x}, chunks, hits, label) for x in ("v9", "v13"))
         assert b[1:] == a[1:] and (b[0] == SYSTEM_V12) == (label == "opinion")   # same passages
+
+
+def test_grouped_citations_are_read():
+    # PASSAGES: [1] squat, [2] bench. Before 2026-12-07 a reply citing only [1, 2] failed as "no citations".
+    assert check_citations('Squat and bench [1, 2] "Squat 100 kg for five reps" [2] "Bench press 70 kg".', PASSAGES) == []
+    assert check_citations("Squat and bench [1, 2].", PASSAGES) == ["[1] has no quote right after it",
+                                                                      "[2] has no quote right after it"]
+    assert check_citations('Squat [1, 5] "Squat 100 kg for five reps".', PASSAGES) == [
+        "cites [5] but only 2 passages exist"]
+    # a quote after a group covers the passages that hold it; the others still need their own
+    assert check_citations('Both [1, 2] "Squat 100 kg for five reps".', PASSAGES) == ["[2] has no quote right after it"]
+    assert check_citations('Both [1, 2] "a deadlift of 140 kg".', PASSAGES) == ["quote after [1, 2] is not in passage 1 or 2"]
+    assert check_citations("NOT FOUND [1, 2]", PASSAGES) != []   # a group is a citation, as [1] is

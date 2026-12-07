@@ -33,7 +33,7 @@ from journal_rag.config import (
     RESULTS_PATH,
 )
 from journal_rag.embed import load_index
-from journal_rag.generate import assemble_context, check_citations, CUT_OFF
+from journal_rag.generate import assemble_context, check_citations, CUT_OFF, GROUP
 from journal_rag.search import search
 
 AUDIT_DIR = RESULTS_PATH.parent / "audit"
@@ -128,7 +128,7 @@ def main():
     kinds = None if row.get("kinds", "all") in ("", "all") else row["kinds"].split("+")
 
     model, chunks, vecs = load_index(cfg)
-    out, mismatch = [], []
+    out, mismatch, regrouped = [], [], []
     for r in ans.itertuples():
         hits = search(questions.at[r.id, "question"], cfg, model, chunks, vecs, top_k=cfg["k_final"], kinds=kinds,
                       collapse=False)
@@ -136,8 +136,11 @@ def main():
         problems = check_citations(r.answer, passages)
         saved_ok = r.citations_ok == "True"
         if (not problems) != saved_ok and not (r.truncated == "True" and not saved_ok):
-            mismatch.append(r.id)
-        rec = dict(id=r.id, category=r.category, route=r.route, citations_ok=saved_ok, truncated=r.truncated == "True")
+            # KB:GOTCHA a reply with a grouped citation ([2, 5]) was checked by the old rules in runs before 2026-12-07
+            # (generate.GROUP), so a difference there is the check, not the passages
+            (regrouped if any("," in g for g in GROUP.findall(r.answer)) else mismatch).append(r.id)
+        rec = dict(id=r.id, category=r.category, route=r.route, citations_ok=saved_ok, truncated=r.truncated == "True",
+                   rechecked_ok=not problems)
         for name, key in PROBLEM_TYPES[:-1]:
             rec[name] = any(key in p for p in problems)
         rec[PROBLEM_TYPES[-1][0]] = rec["truncated"]
@@ -147,7 +150,11 @@ def main():
     df = pd.DataFrame(out).set_index("id")
 
     print(f"run {args.run}: {row.get('llm_model')} prompt {cfg['prompt_version']} {cfg['chunk_tokens']}:{cfg['k_final']}, "
-          f"{len(df)} replies; rebuilt citation check matches the saved one on {len(df) - len(mismatch)} of {len(df)}")
+          f"{len(df)} replies; rebuilt citation check matches the saved one on "
+          f"{len(df) - len(mismatch) - len(regrouped)} of {len(df)}")
+    print(f"  citation check as saved by the run: {int(df['citations_ok'].sum())} of {len(df)} ok; "
+          f"with the current check: {int(df['rechecked_ok'].sum())} of {len(df)}"
+          + (f" (differs on grouped citations, read since 2026-12-07: {', '.join(regrouped)})" if regrouped else ""))
     if mismatch:
         print(f"  WARNING: differs on {', '.join(mismatch)}: the passages may not be the ones the model saw", file=sys.stderr)
 

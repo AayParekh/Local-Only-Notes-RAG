@@ -242,9 +242,19 @@ def check_local(model):
         _local_models.add(model)
 
 
-# The regex matches a citation like [2] "exact words from the passage". It captures the number and the quoted text. 
-# The quoted text must be at least 8 characters long, to avoid matching empty quotes or very short phrases.
-CITE = re.compile(r'\[(\d+)\]\s*"([^"]{8,})"')
+# A citation is [2] or a group [2, 5]; CITE matches one followed by a quote, [2] "exact words from the passage",
+# capturing the number(s) and the quoted text. The quote must be at least 8 characters, to avoid matching empty quotes
+# or very short phrases.
+# KB:DECISION (2026-12-07) groups count as citing each number (mcp_server already read them so). Before this, the
+# check read only [n]: a reply citing only [2, 5] failed as "no citations", and a group was never checked for range
+# or quotes. A scoring change: citations_ok of runs before it used the old reading (audit_replies re-checks a run).
+GROUP = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+CITE = re.compile(r'\[(\d+(?:\s*,\s*\d+)*)\]\s*"([^"]{8,})"')
+
+
+def numbers(group):
+    """The passage numbers in a citation's captured group: "2, 5" -> [2, 5]."""
+    return [int(n) for n in group.split(",")]
 
 # Turns curly quotes into straight ones. Applied to both the answer and the passages before comparing them.
 _QUOTES = str.maketrans({"“": '"', "”": '"', "’": "'", "‘": "'"})
@@ -266,7 +276,7 @@ def build_prompt(question, passages, best_last=False):
 def check_citations(answer, passages):
     """Return a list of problems. An empty list means the checks passed."""
     a = answer.translate(_QUOTES)
-    labels = [int(n) for n in re.findall(r"\[(\d+)\]", a)]
+    labels = [n for g in GROUP.findall(a) for n in numbers(g)]
     if "NOT FOUND" in a.upper() and not labels:
         return []
     if not labels:
@@ -275,12 +285,18 @@ def check_citations(answer, passages):
     valid = {n for n in labels if 1 <= n <= len(passages)}
     for n in sorted(set(labels) - valid):
         problems.append(f"cites [{n}] but only {len(passages)} passages exist")
-    pairs = [(int(n), q) for n, q in CITE.findall(a)]
-    for n in sorted(valid - {n for n, _ in pairs}):
+    pairs = [([n for n in numbers(g) if n in valid], q) for g, q in CITE.findall(a)]
+    # a quote after a group covers the group's passages that hold it; one that is in none of them covers the group
+    # (so it is reported once, as not in the passage, as for a single citation)
+    quoted = set()
+    for ns, q in pairs:
+        holding = [n for n in ns if norm(q) in norm(passages[n - 1])]
+        quoted.update(holding or ns)
+    for n in sorted(valid - quoted):
         problems.append(f"[{n}] has no quote right after it")
-    for n, q in pairs:
-        if n in valid and norm(q) not in norm(passages[n - 1]):
-            problems.append(f"quote after [{n}] is not in passage {n}")
+    for ns, q in pairs:
+        if ns and not any(norm(q) in norm(passages[n - 1]) for n in ns):
+            problems.append(f"quote after [{', '.join(map(str, ns))}] is not in passage {' or '.join(map(str, ns))}")
     return problems
 
 # Image links: Obsidian ![[file.png]] (not ![[Another note]]) and markdown ![alt](target).

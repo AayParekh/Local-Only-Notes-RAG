@@ -11,6 +11,7 @@ def test_kinds():
     assert kind("It was fine [4]. Then home [2].") == "no_quote"
     assert kind('It was fine [4] "it was fine overall". Then home [2].') == "some_quoted"
     assert kind('Fine [4] “it was fine overall”. Home [4].') == "all_quoted"   # curly quotes; one quote per passage
+    assert kind('Fine [4, 2] "it was fine overall". Home [4].') == "all_quoted"   # a quote after a group
 
 
 def test_table_counts_per_route():

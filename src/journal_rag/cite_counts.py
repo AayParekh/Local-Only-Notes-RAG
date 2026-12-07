@@ -5,7 +5,7 @@
 Each reply in <data>/answers/<run>.csv is put in the first of these that fits:
   not_found      NOT FOUND and no citation (the check passes these)
   no_cite        no citation at all
-  grouped_only   only grouped citations like [2, 5]; the check reads none of them, so it says "no citations"
+  grouped_only   only grouped citations like [2, 5]; the check read none of them before 2026-12-07 ("no citations")
   no_quote       single citations, none followed by a quote
   some_quoted    some cited passages have a quote right after a citation, some do not
   all_quoted     every cited passage has a quote right after one of its citations
@@ -23,7 +23,7 @@ import re
 import pandas as pd
 
 from journal_rag.config import load_config
-from journal_rag.generate import _QUOTES, CITE
+from journal_rag.generate import _QUOTES, CITE, numbers
 
 KINDS = ["not_found", "no_cite", "grouped_only", "no_quote", "some_quoted", "all_quoted"]
 SINGLE = re.compile(r"\[(\d+)\]")
@@ -37,7 +37,7 @@ def kind(answer):
         if "NOT FOUND" in a.upper() and not GROUPED.search(a):
             return "not_found"
         return "grouped_only" if GROUPED.search(a) else "no_cite"
-    quoted = {int(n) for n, _ in CITE.findall(a)} & labels
+    quoted = {n for g, _ in CITE.findall(a) for n in numbers(g)} & labels
     if not quoted:
         return "no_quote"
     return "all_quoted" if quoted == labels else "some_quoted"
