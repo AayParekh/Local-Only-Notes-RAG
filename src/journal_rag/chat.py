@@ -114,8 +114,8 @@ def find_day(question, today):
 # ---- step 2: when / last / first / how often, a model naming the target --------------------------------------------
 CUES = {"last": r"\b(?:last|latest|most recent(?:ly)?|recently)\b",
         "first": r"\b(?:first|earliest)\b",
-        "count": r"\b(?:how often|how many times|every time|each time|which days|what days|list (?:all|every))\b",
-        "when": r"^\W*(?:and |so |but )?when\b|\bwhat (?:day|date)\b|\bwhich (?:day|date)\b"}
+        "count": r"\b(?:how often|how many|every time|each time|which days|what days|list (?:all|every))\b",
+        "when": r"^\W*(?:and |so |but )?when\b|\b(?:what|which) (?:days?|dates?)\b"}
 # KB:DECISION (2026-12-06) the model only names the target, in JSON forced by a schema, and only when a cue word is
 # in the question: in oterm the chat model decided whether to search, and for some wordings it answered "not in
 # your notes" without looking. A wrong kind here still searches (all notes); it never skips the pipeline.
@@ -127,14 +127,16 @@ Classify a question about the user's own journal. Reply with JSON: {"kind": ...,
 kind "last": it asks about the LAST or most recent time of something ("when did I last see Sam?", "what did we talk
   about the last time I saw Sam?", "the most recent time I went climbing").
 kind "first": it asks about the FIRST time ("when did I first meet Maya?", "my first climbing session").
-kind "count": it asks how often, or for every time or date ("how often did I go running?", "every time I saw Leo").
+kind "count": it asks how often or how many times something happened, or for every time or date ("how often did
+  I go running?", "how many dates did I go on with Sam?", "every time I saw Leo"). Not a quantity inside one event
+  ("how many kg did I squat?", "how many people came?": those are "none").
 kind "when": it asks WHEN something happened, without last or first ("when did I go bouldering?", "when was Maya's
   birthday?", "what day did I move?").
 kind "none": anything else, including "last" or "first" in another sense ("the last book I read", "my first job",
   "what did I do last summer").
 target: for last/first/count/when, the person, place, thing or event, in the question's words, without "the", "my"
-  or a possessive: "Sam", "climbing", "Riverside Gallery", "Joe's Pizza", "Maya's birthday", "bouldering". For
-  "none": "".
+  or a possessive: "Sam", "climbing", "Riverside Gallery", "Joe's Pizza", "Maya's birthday", "bouldering". For a
+  count, keep the kind of event with the person: "dates with Sam", "hikes with Leo". For "none": "".
 """
 
 
@@ -267,14 +269,29 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
         warn = mcp_server.warning(stats)
         extra = ""
         if r[0] == "count":
+            # by title first (the owner's own summaries: "Date with Sam"), else by any mention in the text
             match, total, others, picks = notes.mentions(r[1], False, mcp_server.MAX_K)
-            if match == "similar meaning":
+            titled = notes.titled(r[1])
+            c = notes.vault.chunks
+            if titled:
+                n = len(titled)
+                step(f"count: {n} note title{'s hold' if n != 1 else ' holds'} every word of {r[1]!r}")
+                listed = [f"{d or 'undated'} · {t}" for _, d, t in titled[:mcp_server.MAX_K]]
+                more = f" (newest {mcp_server.MAX_K} shown)" if len(titled) > mcp_server.MAX_K else ""
+                out["answer"] = (f"{n} note{'s are' if n != 1 else ' is'} titled with {r[1]!r}{more}:\n  "
+                                 + "\n  ".join(listed)
+                                 + (f"\n({total} notes mention it anywhere, titles included.)"
+                                    if match == "all words" and total > len(titled) else ""))
+            elif match == "similar meaning":
+                step(f"count: no note title or text holds {r[1]!r}")
                 out["answer"] = f"No note mentions {r[1]!r}."
             else:
-                c = notes.vault.chunks
-                dates = [c.at[i, "date"] or "undated" for i, _ in picks]
+                step(f"count: no title holds every word of {r[1]!r}; counting notes that mention it")
+                listed = [f"{c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in picks]
                 more = f" (newest {len(picks)} shown)" if total > len(picks) else ""
-                out["answer"] = (f"{total} notes mention {r[1]!r}{more}:\n  " + ", ".join(dates)
+                some = " (no note holds every word; these hold the most)" if match == "some words" else ""
+                out["answer"] = (f"{total} note{'s mention' if total != 1 else ' mentions'} {r[1]!r}{more}{some}:"
+                                 + "\n  " + "\n  ".join(listed)
                                  + (f"\n  ({others} more mention only some of the words)" if others else ""))
             if warn:
                 out["flags"].append(warn)

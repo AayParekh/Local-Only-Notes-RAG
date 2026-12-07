@@ -326,6 +326,20 @@ class Notes:
                                                   ": the source has no readable notes"))
         return stats
 
+    def titled(self, words):
+        """[(note_id, date, title)] for the notes whose TITLE holds every keyword of `words`, newest first (undated
+        last, by id). Titles are the owner's own summaries ("Date with Sam", a Day One entry's first heading)."""
+        # KB:DECISION (2026-12-06) counting by title first: "how many dates did I go on with <person>" counted every
+        # entry mentioning the person; the entries titled for a date with them were the answer the owner expected.
+        from journal_rag.search import tokenize
+        given = set(keyword_stems(words))
+        if not given:
+            return []
+        first = self.vault.chunks.groupby("note_id", sort=False)[["title", "date"]].first()
+        hits = [(n, row["date"], row["title"]) for n, row in first.iterrows()
+                if given <= set(tokenize(row["title"], True))]
+        return sorted((h for h in hits if h[1]), key=lambda h: h[1], reverse=True) + sorted(h for h in hits if not h[1])
+
     def _token_sets(self):
         """Stemmed word set of each chunk (title included), built once per index version."""
         if self._tokens is None:

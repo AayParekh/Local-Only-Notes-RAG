@@ -125,7 +125,9 @@ def test_reply_for_a_day_and_a_last_time(notes, router):
 def test_reply_for_how_often_counts_without_the_answer_model(notes, router):
     router["reply"] = {"kind": "count", "target": "squat"}
     out = respond0(notes, "How often did I squat?", "m", WED)
-    assert out.splitlines()[1].startswith("3 notes mention 'squat'") and "2026-04-02" in out and notes.seen == []
+    lines = out.splitlines()
+    assert lines[1] == "▸ count: no title holds every word of 'squat'; counting notes that mention it"
+    assert lines[2].startswith("3 notes mention 'squat'") and "2026-04-02 · 2026-04-02" in out and notes.seen == []
 
 
 def test_steps_and_cost(notes, router):
@@ -204,3 +206,12 @@ def test_memory_carries_the_searched_dates(notes, router):
     r = chat.reply(notes, "What did I do on April 2?", "m", WED)
     assert r["memory"].startswith("100 kg for 3 [1]")
     assert "(searched: notes dated 2026-04-02 (Thursday))" in r["memory"] and "(sources: [1] 2026-04-02)" in r["memory"]
+
+
+def test_count_by_title_first(notes, router):
+    # two notes mention Oaxaca; one is titled for the trip: "how many trips" counts that one
+    router["reply"] = {"kind": "count", "target": "trips to Oaxaca"}
+    r = chat.reply(notes, "How many trips did I take to Oaxaca?", "m", WED)
+    assert r["steps"][1] == "count: 1 note title holds every word of 'trips to Oaxaca'"
+    assert r["answer"].startswith("1 note is titled with 'trips to Oaxaca':\n  undated · Oaxaca trip")
+    assert notes.titled("Oaxaca") == [("Travel/Oaxaca trip.md", "", "Oaxaca trip")] and notes.titled("the") == []

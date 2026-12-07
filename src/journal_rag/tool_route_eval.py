@@ -108,7 +108,9 @@ QUESTIONS = [
     ("count", "How often did I go climbing?", [count("climbing")]),
     ("count", "List every time I saw Sam.", [count("Sam")]),
     ("count", "How many times did I mention Maya?", [count("Maya")]),
-    ("count", "On which days did I go running?", [count("running")]),
+    ("count", "On which days did I go running?", [count("running"), when("running")]),   # both list the dates
+    ("count", "How many dates did I go on with Sam?", [count("dates with Sam")]),
+    ("fact", "How many kg did I squat at my best?", [ALL]),
     # search_notes when offered (--tools all); with the chat's default tools, ask_notes is right too
     ("passages", "Show me the passages where I wrote about anxiety.", [SEARCH, ALL]),
     ("passages", "Quote exactly what I wrote about the bookshelf project.", [SEARCH, ALL]),
