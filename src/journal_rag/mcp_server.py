@@ -238,6 +238,18 @@ def parse_span(text, today, days=1):
         return span
 
 
+def keyword_stems(words):
+    """{stem: the word as given} for the words mentions_by_date matches on: stemmed, question words dropped."""
+    from journal_rag.search import tokenize
+    stop = {s for w in STOP_WORDS for s in tokenize(w, True)}
+    given = {}
+    for w in tokenize(words, False):
+        stem = tokenize(w, True)[0]
+        if stem not in stop and len(w) > 1:   # "Sam's" -> "sam" and "s": the stray "s" is not a keyword
+            given.setdefault(stem, w)
+    return given
+
+
 def forget_search_caches(chunks):
     """Drop search.py's cached word tables for this chunk table (they are keyed by id(chunks))."""
     # KB:GOTCHA ask_notes passes search a temporary subset of the index; once freed, its id can be reused by another
@@ -308,13 +320,8 @@ class Notes:
         # KB:DECISION (§5.10) a note matches if it holds ANY of the words, not all: "Sam Lee" must find the newest
         # entry even if it only says "Sam". Each result lists its matched words so the client can judge.
         # KB:LIMIT exact words after stemming: "Samantha" does not match "Sam"; a misspelling does not match.
-        from journal_rag.search import search, tokenize
-        stop = {s for w in STOP_WORDS for s in tokenize(w, True)}
-        given = {}   # stem -> the word as given
-        for w in tokenize(words, False):
-            stem = tokenize(w, True)[0]
-            if stem not in stop:
-                given.setdefault(stem, w)
+        from journal_rag.search import search
+        given = keyword_stems(words)
         if not given:
             raise ToolError("give a name, place or keyword, e.g. 'Sam' or 'climbing'")
         c = self.vault.chunks
