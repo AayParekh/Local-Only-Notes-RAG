@@ -13,6 +13,7 @@ from journal_rag.generate import (
     SYSTEM_V1,
     SYSTEM_V10,
     SYSTEM_V11,
+    SYSTEM_V12,
 )
 
 PASSAGES = ["Squat 100 kg for five reps.", "Bench press 70 kg."]
@@ -163,3 +164,12 @@ def test_v11_is_v10_with_v9s_quote_rule():
     chunks, hits = long_note(), [(2, 0.9), (4, 0.8)]
     v9 = assemble_context({"prompt_version": "v9"}, chunks, hits, "fact")
     assert assemble_context({"prompt_version": "v11"}, chunks, hits, "fact") == (SYSTEM_V11, *v9[1:])
+
+
+def test_v12_differs_from_v9_in_rule_1_only():
+    v9, v12 = SYSTEM_V1.splitlines(), SYSTEM_V12.splitlines()
+    assert len(v9) == len(v12) and [i for i, (a, b) in enumerate(zip(v9, v12)) if a != b] == [2]   # rule 1's line
+    assert v12[2].startswith("1. Fit the length to the question.") and "Never add" not in SYSTEM_V12
+    chunks, hits = long_note(), [(2, 0.9), (4, 0.8)]
+    v9ctx = assemble_context({"prompt_version": "v9"}, chunks, hits, "fact")
+    assert assemble_context({"prompt_version": "v12"}, chunks, hits, "fact") == (SYSTEM_V12, *v9ctx[1:])

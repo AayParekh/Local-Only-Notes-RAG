@@ -157,7 +157,8 @@ VARIANTS["v10"] = {**VARIANTS["v9"], "system": SYSTEM_V10}
 # 17.8%. Rule 4's "need only the number" read as "quotes optional": cites-without-any-quote replies 18 -> 54 of 90.
 
 # KB:SPEC (§7 stage 5, item 12, 2026-12-07) v11 = v10 with v9's quote rule back word for word ("With each citation,
-# include a short exact quote"), so rule 1's length by question is the only change from v9.
+# include a short exact quote"). It still differs from v9 in two rules, not one: rule 1 (length by question) and rule 2
+# (v2's "never add a detail"), which v9 does not have.
 SYSTEM_V11 = SYSTEM_V10.replace(
     "4. The first time you cite a passage, include a short exact quote from it in double quotes, under 12 words, "
     'like [2] "exact words from the passage". Later claims from the same passage need only the number.\n',
@@ -165,6 +166,20 @@ SYSTEM_V11 = SYSTEM_V10.replace(
     'in double quotes, under 12 words, like [2] "exact words from the passage".\n', 1)
 assert SYSTEM_V11 != SYSTEM_V10
 VARIANTS["v11"] = {**VARIANTS["v9"], "system": SYSTEM_V11}
+# KB:DECISION (§7 stage 5, item 12) v11 not adopted: judge a tie (-1.1, run 20261207T002553), citation checks 54.4%;
+# five questions right in all three v9 runs lost in v10 and v11, three of them NOT FOUND over the right passage.
+
+# KB:SPEC (§7 stage 5, item 13, 2026-12-07) v12 = v9's prompt (SYSTEM_V1) with only rule 1 replaced by the length rule.
+# No "never add a detail" rule: v10/v11's losses were NOT FOUND replies over the right passage, which it may cause.
+V12_RULE_1 = ("1. Fit the length to the question. For one fact (a number, name, date, place or yes/no), answer in one "
+              "sentence under 25 words. For what happened, how something went, or what someone did or said, tell "
+              "each thing the passages say about it, in the order it happened, in at most 5 sentences. "
+              "The citation numbers and quotes do not count toward any limit.\n")
+SYSTEM_V12 = SYSTEM_V1.replace(
+    "1. Keep the answer itself under 25 words. The citation numbers and quotes do not count toward the 25.\n",
+    V12_RULE_1, 1)
+assert SYSTEM_V12 != SYSTEM_V1
+VARIANTS["v12"] = {**VARIANTS["v9"], "system": SYSTEM_V12}
 
 
 def variant(cfg):

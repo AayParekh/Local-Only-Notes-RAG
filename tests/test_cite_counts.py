@@ -20,4 +20,7 @@ def test_table_counts_per_route():
     t = table(answers)
     assert t.loc["fact", ["n", "ok", "not_found", "no_quote"]].tolist() == [2, 1, 1, 1]
     assert t.loc["opinion", ["grouped", "grouped_only", "all_quoted"]].tolist() == [1, 1, 1]
-    assert t.loc["all", "n"] == 4
+    assert t.loc["all", "n"] == 4 and t.loc["all", "nf_cited"] == 0
+    t = table(pd.DataFrame({"answer": ['It was the red one [1] "the red one". NOT FOUND'], "citations_ok": ["True"],
+                            "route": ["fact"]}))
+    assert t.loc["fact", "nf_cited"] == 1
