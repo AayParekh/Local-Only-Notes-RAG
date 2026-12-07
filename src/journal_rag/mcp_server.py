@@ -9,9 +9,10 @@ own MCP server (Settings > Labs; Mac only, see dayone.py). An MCP client starts 
 server config at it (README). Tools:
     search_notes(query, k)   ranked passages with note id, title and score
     mentions_by_date(words)  notes holding a name or keyword, sorted by date
-    notes_on_date(day, days) the notes dated on a day (or a few days), with their text
     read_note(note_id)       one whole note or entry
-    ask_notes(question)      a short cited answer from the local answer model (config.yaml llm_model, via Ollama)
+    ask_notes(question, day=, mention=)  a short cited answer from the local answer model (config.yaml
+                             llm_model, via Ollama), over all notes, the notes dated on a day, or the newest
+                             (or oldest) entry mentioning a word
 
 Every call first brings the index up to date: notes changed, added or removed since the last call (a folder: by
 modified time; Day One: a full fetch at most every 30 s, re-embedding only changed entries; see vault.py, dayone.py).
@@ -42,7 +43,6 @@ from journal_rag.vault import cache_root, default_index_dir, FolderSource, Vault
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_K = 30
 MAX_NOTE_CHARS = 40_000   # ~10k tokens: more than a small local model's context holds alongside the chat
-MAX_DAY_NOTES, DAY_CHARS = 10, 6000   # notes_on_date: at most 10 notes, ~6000 characters of text between them
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 # Words a "when" question wraps around what it asks about; mentions_by_date ignores them if the client passes them.
 STOP_WORDS = """a an the and or of to in on at for with about from by i me my mine we us our you he she they them his
@@ -77,24 +77,6 @@ class Mentions(TypedDict):
     warning: str
 
 
-class DayEntry(TypedDict):
-    note_id: str
-    title: str
-    date: str
-    text: str
-    truncated: bool   # cut to fit; read_note gives the whole entry
-
-
-class OnDate(TypedDict):
-    start: str     # YYYY-MM-DD, as understood from the given day
-    end: str       # last day covered (inclusive)
-    weekday: str   # of `start`, so a client can catch a misread date
-    total: int     # notes dated in the range; `results` holds the first 10, oldest first
-    results: list[DayEntry]
-    nearest: list[str]   # when none: the closest dates that have notes, before and after
-    warning: str
-
-
 class SearchResult(TypedDict):
     results: list[Passage]
     notes_indexed: int
@@ -117,6 +99,7 @@ class Source(TypedDict):
 
 class Answer(TypedDict):
     answer: str
+    scope: str     # which notes were searched: all of them, the ones dated on a day, or one entry found by a word
     citation_check: str
     problems: list[str]
     sources: list[Source]
@@ -129,21 +112,21 @@ INSTRUCTIONS = """\
 Tools over the user's own notes or journal entries, stored on this computer.
 Call a tool for every question about the user's own life: people, places, events, plans, what they did or wrote.
 Never answer those from general knowledge, even when a name is familiar (a museum, a city, a book): look it up.
-- ask_notes: START HERE for any question about the notes, including "when did I go to Riverside Gallery?". Pass the
-  user's question as they asked it. It searches the notes and writes a short answer with [n] citations, checked
-  against the passages (about 5-20 s). Give the user its answer as it is, then the titles of the cited sources
-  (journal entry titles start with the entry's date). Do not add facts it did not give.
-Only for these, use the other tools instead:
-- mentions_by_date: questions that depend on date order: "when did I LAST see Sam?", "the FIRST time I went
-  climbing", "how often did I mention running?". Pass only the name or keyword ("Sam", "climbing"). Results are
-  sorted by date, newest first (oldest_first=true for a "first time"); the first result is the answer: give its date
-  and what the entry says. With match "some words", skip results that matched only a word that is not the person or
-  thing asked about. For "what did I talk about the last time I saw Sam?", call read_note on the first result.
-- notes_on_date: a specific day or span: "what happened on March 15?", "the week of June 2" (days=7). It returns the
-  entries dated then, with their text, or the nearest dates that have entries.
+- ask_notes: START HERE for every question about the notes. Pass the user's question as they asked it. It searches
+  the notes and writes a short answer with [n] citations, checked against the passages (about 5-20 s). Give the user
+  its answer as it is, then the titles of the cited sources (journal entry titles start with the entry's date). Do
+  not add facts it did not give. With no date in mind ("when did I go to Riverside Gallery?", "what did I cook for
+  Sam?"), pass only the question. With a date in mind, also pass ONE of:
+    day: the date asked about, as the user wrote it: "what happened on March 15?" -> day="March 15";
+         "what did I do the week of June 2?" -> day="June 2", days=7.
+    mention: the person, place or thing whose LAST time is asked about: "what did I talk about the last time I saw
+         Sam?" -> mention="Sam"; "when did I last go climbing?" -> mention="climbing". Add first=true for a FIRST
+         time. The answer then comes from that one entry; `scope` names it and its date: give that date.
+- mentions_by_date: only to list dates or count: "every time I saw Sam", "how often did I mention running?". Pass
+  only the name or keyword. Results are sorted by date, newest first; give each result's `date` as it is.
 - search_notes: when the user asks to see passages or quotes, or ask_notes found nothing and the user asks to look
   harder. It returns ranked passages; read_note gives a whole note by its note_id.
-Dates: give each note's date exactly as its `date` field or title says; never work a date out from the text.
+Dates: give each note's date exactly as its `date` field, title or scope says; never work a date out from the text.
 Answer only from what the tools return. If nothing relevant comes back, say the notes do not seem to cover it.
 Never claim a note says something it does not; quote it when exactness matters. If a result has a warning, tell the
 user the notes may be out of date."""
@@ -180,6 +163,19 @@ def parse_day(text, today):
         except ValueError:
             continue
     raise ValueError(f"no such date: {text!r}")
+
+
+def forget_search_caches(chunks):
+    """Drop search.py's cached word tables for this chunk table (they are keyed by id(chunks))."""
+    # KB:GOTCHA ask_notes passes search a temporary subset of the index; once freed, its id can be reused by another
+    # table, which would then get the subset's cached tables. So entries for a subset are dropped before and after.
+    search = sys.modules.get("journal_rag.search")
+    if search is None:
+        return
+    cid = id(chunks)
+    search._rare_cache.pop(cid, None)
+    for key in [k for k in search._bm25_cache if k[0] == cid]:
+        del search._bm25_cache[key]
 
 
 def log(msg):
@@ -345,30 +341,6 @@ def build_server(notes):
                     "warning": warning(stats)}
 
     @server.tool(annotations=READ_ONLY)
-    def notes_on_date(day: str, days: int = 1) -> OnDate:
-        """The notes or journal entries written on a day, with their text: for "what happened on March 15?" or
-        "what did I do last weekend?". `day`: a date such as "2026-03-15", "March 15" or "Sunday, March 15th" (no
-        year means the most recent one); `days`: how many days from it to cover (default 1, max 31)."""
-        from journal_rag.generate import clean_links
-        try:
-            start = parse_day(day, date.today())
-        except ValueError as e:
-            raise ToolError(str(e)) from None
-        with notes.lock:
-            stats = notes.refresh()
-            end, inside, nearest = notes.on_date(start, max(1, min(int(days), 31)))
-            picks = inside.head(MAX_DAY_NOTES)
-            budget = max(1500, DAY_CHARS // max(1, len(picks)))   # KB:LIMIT fits e4b's 8192-token chat context
-            results = []
-            for nid, row in picks.iterrows():
-                text = clean_links(notes.note_text(nid) or "")
-                results.append({"note_id": nid, "title": row["title"], "date": row["date"], "text": text[:budget],
-                                "truncated": len(text) > budget})
-            log(f"notes_on_date: {len(inside)} notes")
-            return {"start": start.isoformat(), "end": end, "weekday": start.strftime("%A"), "total": len(inside),
-                    "results": results, "nearest": nearest, "warning": warning(stats)}
-
-    @server.tool(annotations=READ_ONLY)
     def read_note(note_id: str) -> Note:
         """The full text of one note or entry, by the note_id search_notes returned."""
         with notes.lock:
@@ -383,28 +355,65 @@ def build_server(notes):
                     "text": text[:MAX_NOTE_CHARS], "truncated": cut}
 
     @server.tool(annotations=READ_ONLY)
-    def ask_notes(question: str) -> Answer:
-        """A short answer from the user's notes, written by a local model, citing passages as [n]. Returns the
-        answer, whether the citation check passed, and the note behind each passage number."""
+    def ask_notes(question: str, day: str = "", days: int = 1, mention: str = "", first: bool = False) -> Answer:
+        """A short answer from the user's notes, written by a local model, citing passages as [n]. Searches all
+        notes, or only: the notes dated on `day` ("March 15", "2026-03-15"; no year = the most recent; `days` to
+        cover a span, max 31), or the newest entry mentioning `mention` (a name or keyword; `first`=true for the
+        oldest). Returns the answer, which notes were searched (scope), the citation check, and the sources."""
         from journal_rag.generate import answer_question
         with notes.lock:
             refreshed = notes.refresh()
             v = notes.vault
+            ids, scope = None, "all notes"
+            # KB:DECISION (§5.10, 2026-12-06) a question with a date in mind is the locked pipeline with one step
+            # before it: pick the notes by date (a day, or the last/first entry naming something), then search and
+            # answer only within them. Not evaluated: the question set has no date questions.
+            if day:
+                try:
+                    start = parse_day(day, date.today())
+                except ValueError as e:
+                    raise ToolError(str(e)) from None
+                end, inside, nearest = notes.on_date(start, max(1, min(int(days), 31)))
+                span = start.isoformat() + (f" to {end}" if end != start.isoformat() else "")
+                scope = f"notes dated {span} ({start.strftime('%A')})"
+                if not len(inside):
+                    near = " and ".join(nearest) or "none"
+                    return {"answer": f"No notes are dated {span}. The nearest dates with notes: {near}.",
+                            "scope": scope, "citation_check": "none", "problems": [], "sources": [],
+                            "warning": warning(refreshed)}
+                ids = list(inside.index)
+            elif mention.strip():
+                match, _, _, picks = notes.mentions(mention, first, 1)
+                if match == "similar meaning":
+                    return {"answer": f"No note mentions {mention!r}.", "scope": f"notes mentioning {mention!r}",
+                            "citation_check": "none", "problems": [], "sources": [], "warning": warning(refreshed)}
+                i, matched = picks[0]
+                ids = [v.chunks.at[i, "note_id"]]
+                scope = (f"the {'oldest' if first else 'newest'} note mentioning {mention!r}: "
+                         f"{v.chunks.at[i, 'title']} (matched {', '.join(matched)})")
+            chunks, vecs = v.chunks, v.vecs
+            if ids is not None:
+                keep = chunks["note_id"].isin(ids).to_numpy()
+                chunks, vecs = chunks[keep].reset_index(drop=True), vecs[keep]
             try:
-                text, _, _, problems, label, stats = answer_question(question, notes.cfg, notes.model(), v.chunks,
-                                                                     v.vecs)
+                if ids is not None:
+                    forget_search_caches(chunks)   # a stale entry for a freed table could share this id
+                text, _, _, problems, label, stats = answer_question(question, notes.cfg, notes.model(), chunks, vecs)
             except SystemExit as e:   # generate.check_local exits on a cloud, remote or missing model
                 raise ToolError(f"answer model refused: {e}") from None
             except Exception as e:    # Ollama not running, model not pulled, timeout
                 raise ToolError(f"local answer model failed ({type(e).__name__}): {e}. "
                                 f"Is Ollama running with {notes.cfg['llm_model']} pulled?") from None
+            finally:
+                if ids is not None:
+                    forget_search_caches(chunks)
             titles = dict(zip(v.chunks["note_id"], v.chunks["title"]))
             cited = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
             sources = [{"passage": n, "note_id": nid, "title": titles.get(nid, ""), "cited": n in cited}
                        for n, nid in enumerate(stats["notes"], 1)]
-            log(f"ask_notes: {len(sources)} passages, citations {'ok' if not problems else 'flagged'}, "
-                f"{stats['wall_s']:.1f} s")
-            return {"answer": text, "citation_check": "passed" if not problems else "flagged",
+            log(f"ask_notes: {len(sources)} passages from {len(ids) if ids is not None else 'all'} notes, "
+                f"citations {'ok' if not problems else 'flagged'}, {stats['wall_s']:.1f} s")
+            return {"answer": text, "scope": scope, "citation_check": "passed" if not problems else "flagged",
                     "problems": problems, "sources": sources, "warning": warning(refreshed)}
 
     return server

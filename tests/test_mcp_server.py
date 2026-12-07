@@ -135,7 +135,7 @@ def test_tools_listed_read_only(server):
         async with Client(server) as c:
             return (await c.list_tools()).tools
     tools = {t.name: t for t in asyncio.run(go())}
-    assert set(tools) == {"search_notes", "mentions_by_date", "notes_on_date", "read_note", "ask_notes"}
+    assert set(tools) == {"search_notes", "mentions_by_date", "read_note", "ask_notes"}
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
@@ -201,16 +201,47 @@ def test_parse_day():
         mcp_server.parse_day("last Tuesday", today)
 
 
-def test_notes_on_date(server):
-    r = call(server, "notes_on_date", {"day": "2026-04-02"}).structured_content
-    assert r["weekday"] == "Thursday" and r["total"] == 1
-    assert r["results"][0]["note_id"] == "Daily/2026-04-02.md" and r["results"][0]["text"]
-    span = call(server, "notes_on_date", {"day": "2026-03-14", "days": 30}).structured_content
-    assert [x["date"] for x in span["results"]] == ["2026-03-14", "2026-04-02"] and span["end"] == "2026-04-12"
-    none = call(server, "notes_on_date", {"day": "2026-03-20"}).structured_content
-    assert none["total"] == 0 and none["nearest"] == ["2026-03-14", "2026-04-02"]
-    bad = call(server, "notes_on_date", {"day": "someday"})
+@pytest.fixture
+def seen(monkeypatch):
+    """Replaces the answer model; records which notes each ask_notes call searched."""
+    calls = []
+
+    def fake_answer(question, cfg, model, chunks, vecs):
+        assert len(chunks) == len(vecs) and list(chunks.index) == list(range(len(chunks)))
+        calls.append(sorted(set(chunks["note_id"])))
+        nid = chunks.at[0, "note_id"]
+        return "an answer [1]", [], ["p1"], [], "fact", {"notes": [nid], "wall_s": 0.1}
+    monkeypatch.setattr(generate, "answer_question", fake_answer)
+    return calls
+
+
+def test_ask_notes_scopes(server, seen):
+    r = call(server, "ask_notes", {"question": "anything"}).structured_content
+    assert r["scope"] == "all notes" and len(seen[-1]) > 2
+    r = call(server, "ask_notes", {"question": "what happened?", "day": "April 2nd 2026"}).structured_content
+    assert seen[-1] == ["Daily/2026-04-02.md"] and r["scope"] == "notes dated 2026-04-02 (Thursday)"
+    assert r["sources"][0]["note_id"] == "Daily/2026-04-02.md"
+    r = call(server, "ask_notes", {"question": "what happened?", "day": "2026-03-14", "days": 30}).structured_content
+    assert seen[-1] == ["Daily/2026-03-14.md", "Daily/2026-04-02.md"] and "2026-03-14 to 2026-04-12" in r["scope"]
+    r = call(server, "ask_notes", {"question": "what did I lift the last time I squatted?", "mention": "squat"})
+    assert seen[-1] == ["Daily/2026-04-02.md"] and "newest note mentioning 'squat'" in r.structured_content["scope"]
+
+
+def test_ask_notes_day_without_notes_answers_without_the_model(server, seen):
+    r = call(server, "ask_notes", {"question": "what happened?", "day": "2026-03-20"}).structured_content
+    assert seen == [] and r["answer"] == "No notes are dated 2026-03-20. The nearest dates with notes: 2026-03-14 and 2026-04-02."
+    bad = call(server, "ask_notes", {"question": "what happened?", "day": "someday"})
     assert bad.is_error and "YYYY-MM-DD" in bad.content[0].text
+
+
+def test_subset_search_caches_are_dropped(vault_dir, tmp_path, tok):
+    v = make_vault(vault_dir, tmp_path, tok)
+    v.refresh()
+    sub = v.chunks[v.chunks["note_id"] == "Daily/2026-04-02.md"].reset_index(drop=True)
+    search.chunk_tokens_df(sub)
+    search.get_bm25(sub, True)
+    mcp_server.forget_search_caches(sub)
+    assert id(sub) not in search._rare_cache and (id(sub), True) not in search._bm25_cache
 
 
 def test_mentions_by_date_needs_a_keyword(server):
