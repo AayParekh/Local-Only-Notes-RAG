@@ -46,9 +46,12 @@ def test_page_and_info(server):
 
 
 def test_ask_runs_the_pipeline(server, notes):  # noqa: F811
-    status, _, body = ask(server, "What did I do on April 2?")
-    r = json.loads(body)
-    assert status == 200 and r["answer"] == "100 kg for 3 [1]"
+    status, ctype, body = ask(server, "What did I do on April 2?")
+    lines = [json.loads(x) for x in body.decode().splitlines()]
+    assert status == 200 and ctype.startswith("application/x-ndjson")
+    assert [x["step"] for x in lines[:-1]] == lines[-1]["done"]["steps"]   # each step streamed before the answer
+    r = lines[-1]["done"]
+    assert r["answer"] == "100 kg for 3 [1]"
     assert r["steps"][0] == 'route: date rule: "april 2" -> 2026-04-02'
     assert r["steps"][1].startswith("search: notes dated 2026-04-02")
     assert notes.seen[-1] == ["Daily/2026-04-02.md"] and r["summary"].startswith("1 question")

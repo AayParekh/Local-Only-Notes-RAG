@@ -84,13 +84,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "send {\"question\": \"...\"}"})
         if not question:
             return self._json(400, {"error": "empty question"})
-        try:
-            r = chat.reply(self.notes, question[:MAX_QUESTION_CHARS], self.router)
-        except (AnswerFailed, mcp_server.ToolError) as e:
-            return self._json(200, {"error": str(e)})
-        self.usages.append(r["usage"])
-        self._json(200, {**r, "usage_line": chat.usage_line(r["usage"]), "summary": chat.cost_summary(self.usages)})
+        # KB:DECISION the reply streams as JSON lines ({"step": ...} as each happens, then {"done": reply}), so the
+        # page shows the route and search while the answer model is still writing.
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
 
+        def emit(obj):
+            self.wfile.write((json.dumps(obj) + "\n").encode())
+            self.wfile.flush()
+        try:
+            r = chat.reply(self.notes, question[:MAX_QUESTION_CHARS], self.router, on_step=lambda s: emit({"step": s}))
+        except (AnswerFailed, mcp_server.ToolError) as e:
+            return emit({"done": {"error": str(e)}})
+        except BrokenPipeError:   # the tab was closed mid-answer
+            return
+        self.usages.append(r["usage"])
+        emit({"done": {**r, "usage_line": chat.usage_line(r["usage"]), "summary": chat.cost_summary(self.usages)}})
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

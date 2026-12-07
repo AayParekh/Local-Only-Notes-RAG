@@ -52,17 +52,21 @@ def count(words):
     return ("list", words)
 
 
+def when(words):   # chat.route only: the notes naming the words, searched, with their dates listed
+    return ("when", words)
+
+
 # (category, question, acceptable outcomes). Names and places are made up.
 QUESTIONS = [
     ("plain", "What did I cook for Sam's dinner party?", [ALL]),
-    ("plain", "When did I go to Riverside Gallery?", [ALL]),
+    ("plain", "When did I go to Riverside Gallery?", [ALL, when("Riverside Gallery")]),
     ("plain", "What did Maya say about her new job?", [ALL]),
     ("plain", "How did my half marathon go?", [ALL]),
     ("plain", "What exercises did Leo show me at the gym?", [ALL]),
     ("plain", "What did I think of the movie Arrival?", [ALL]),
     ("plain", "What did I buy at the farmers market?", [ALL]),
     ("plain", "Why did I decide to stop drinking coffee?", [ALL]),
-    ("fact", "When was Maya's birthday?", [ALL]),
+    ("fact", "When was Maya's birthday?", [ALL, when("Maya's birthday")]),
     ("fact", "What is my best squat?", [ALL]),
     ("fact", "Who is Leo?", [ALL]),
     ("fact", "Did I ever go to Lisbon?", [ALL]),
@@ -97,7 +101,8 @@ QUESTIONS = [
     ("last", "When did I last see Leo?", [last("Leo")]),
     ("last", "What did I order the last time I went to Joe's Pizza?", [last("Joe's Pizza"), last("Joe Pizza")]),
     ("first", "When was the first time I met Maya?", [first("Maya")]),
-    ("first", "What was my first climbing session like?", [first("climbing")]),
+    # "climbing session" also works: with no note holding both words, the notes with the most of them are used
+    ("first", "What was my first climbing session like?", [first("climbing"), first("climbing session")]),
     ("first", "When did I first go to Riverside Gallery?", [first("Riverside Gallery")]),
     ("first", "The first time I saw Leo, what did we do?", [first("Leo")]),
     ("count", "How often did I go climbing?", [count("climbing")]),
@@ -118,8 +123,8 @@ def resolve(outcome, today):
         return ("day", start.isoformat(), days)
     if kind == "mention":
         return ("mention", frozenset(mcp_server.keyword_stems(outcome[1])), outcome[2])
-    if kind == "list":
-        return ("list", frozenset(mcp_server.keyword_stems(outcome[1])))
+    if kind in ("list", "when"):
+        return (kind, frozenset(mcp_server.keyword_stems(outcome[1])))
     return outcome
 
 
@@ -206,12 +211,12 @@ def run(spec, tools, today, show_fails):
 
 def chat_outcome(r):
     """chat.route()'s result in the forms resolve() gives."""
-    if r[0] == "day":
+    if r[0] in ("day", "period"):
         return ("day", r[1].isoformat(), r[2])
     if r[0] in ("last", "first"):
         return ("mention", frozenset(mcp_server.keyword_stems(r[1])), r[0] == "first")
-    if r[0] == "count":
-        return ("list", frozenset(mcp_server.keyword_stems(r[1])))
+    if r[0] in ("count", "when"):
+        return ("list" if r[0] == "count" else "when", frozenset(mcp_server.keyword_stems(r[1])))
     return ALL
 
 

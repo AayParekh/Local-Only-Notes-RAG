@@ -111,17 +111,21 @@ q.addEventListener("keydown", (e) => {
 document.querySelectorAll(".examples button").forEach((b) =>
   b.addEventListener("click", () => { q.value = b.textContent; grow(); $("form").requestSubmit(); }));
 
-function render(card, r) {
-  card.replaceChildren();
+function stepsBox(card) {
+  const d = el("details", "steps");
+  d.open = true;
+  d.append(el("summary", null, "steps"));
+  d.append(el("ol"));
+  card.prepend(d);
+  return d.querySelector("ol");
+}
+
+function render(card, r, steps) {
+  // steps already shown live stay; the rest of the card is replaced by the answer
+  [...card.children].forEach((c) => { if (!c.classList.contains("steps")) c.remove(); });
   if (r.error) { card.append(el("div", "error", r.error)); return; }
-  if (r.steps && r.steps.length) {
-    const d = el("details", "steps");
-    d.open = true;
-    d.append(el("summary", null, "steps"));
-    const ol = el("ol");
-    r.steps.forEach((s) => ol.append(el("li", null, s)));
-    d.append(ol);
-    card.append(d);
+  if (r.steps && steps.children.length !== r.steps.length) {
+    steps.replaceChildren(...r.steps.map((s) => el("li", null, s)));
   }
   card.append(el("div", "answer", r.answer));
   if (r.sources && r.sources.length) {
@@ -141,7 +145,7 @@ $("form").addEventListener("submit", async (e) => {
   $("empty")?.remove();
   thread.append(el("div", "q", question));
   const card = el("div", "a");
-  const waiting = el("div", "pending", "Searching your notes…");
+  const waiting = el("div", "pending", "Working…");
   card.append(waiting);
   thread.append(card);
   q.value = ""; grow();
@@ -149,16 +153,38 @@ $("form").addEventListener("submit", async (e) => {
   scroll.scrollTop = scroll.scrollHeight;
   const t0 = Date.now();
   const tick = setInterval(() => {
-    waiting.textContent = `Searching your notes… ${Math.round((Date.now() - t0) / 1000)} s`;
+    waiting.textContent = `Working… ${Math.round((Date.now() - t0) / 1000)} s`;
   }, 1000);
+  const steps = stepsBox(card);
   try {
     const res = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" },
                                       body: JSON.stringify({ question }) });
-    const r = await res.json();
-    render(card, res.ok ? r : { error: r.error || `error ${res.status}` });
-    if (r.summary) $("cost").textContent = r.summary;
+    if (!res.ok) {
+      const r = await res.json().catch(() => ({}));
+      render(card, { error: r.error || `error ${res.status}` }, steps);
+    } else {
+      // JSON lines: {"step": ...} as each step happens, then {"done": reply}
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      let buf = "", done = null;
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (value) buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.step !== undefined) { steps.append(el("li", null, msg.step)); }
+          if (msg.done) done = msg.done;
+        }
+        if (end) break;
+      }
+      render(card, done || { error: "The answer was cut off." }, steps);
+      if (done && done.summary) $("cost").textContent = done.summary;
+    }
   } catch (err) {
-    render(card, { error: "The server stopped. Start it again in the terminal." });
+    render(card, { error: "The server stopped. Start it again in the terminal." }, steps);
   } finally {
     clearInterval(tick);
     send.disabled = false;

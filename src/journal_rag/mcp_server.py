@@ -36,6 +36,7 @@ from typing import TypedDict
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+import pandas as pd
 
 from journal_rag.config import load_config
 from journal_rag.vault import cache_root, default_index_dir, FolderSource, Vault
@@ -364,27 +365,33 @@ class Notes:
             best = {c.at[i, "note_id"]: (0, i) for i, _ in hits}
         dated = sorted((n for n in best if c.at[best[n][1], "date"]),
                        key=lambda n: c.at[best[n][1], "date"], reverse=not oldest_first)
-        order = dated + [n for n in best if not c.at[best[n][1], "date"]]   # undated last
+        order = dated + sorted(n for n in best if not c.at[best[n][1], "date"])   # undated last, by id
         order.sort(key=lambda n: -len(found.get(n, ())))   # some words: the most words first; stable keeps dates
         return match, len(best), others, [(best[n][1], sorted(given[s] for s in found.get(n, ()))) for n in order[:k]]
 
-    def answer(self, question, span=None, target="", oldest=False, warn="", scope=None):
+    def answer(self, question, span=None, target="", oldest=False, warn="", scope=None, ids=None, undated=False,
+               on_scope=None):
         """The locked pipeline's answer (an Answer dict), over all notes, the notes dated in `span` (first day,
-        number of days), or the entries of the last (oldest: first) day mentioning `target`. Call under self.lock,
-        after refresh(). Raises AnswerFailed when the answer model cannot run."""
+        number of days; `undated` adds the undated notes), the entries of the last (oldest: first) day mentioning
+        `target`, or the notes `ids` (described by `scope`). on_scope(scope) is called once the notes are chosen,
+        before the answer model runs. Call under self.lock, after refresh(). Raises AnswerFailed when the answer
+        model cannot run."""
         from journal_rag.generate import answer_question
         # KB:DECISION (§5.10, 2026-12-06) a question with a date in mind is the locked pipeline with one step before
         # it: pick the notes by date (a day, or the last/first entry naming something), then search and answer only
         # within them. Not evaluated on the journal: its question set has no date questions.
         v = self.vault
-        ids, scope = None, scope or "all notes"
+        scope = scope or "all notes"
         nothing = {"citation_check": "none", "problems": [], "sources": [], "warning": warn, "prompt_tokens": 0,
                    "reply_tokens": 0, "seconds": 0.0}
-        if span is not None:
+        if ids is not None:
+            ids = list(ids)
+        elif span is not None:
             start, days = span
-            end, inside, nearest = self.on_date(start, days)
+            end, inside, nearest = self.on_date(start, days, undated)
             when = start.isoformat() + (f" to {end}" if end != start.isoformat() else "")
-            scope = f"notes dated {when} ({start.strftime('%A')})"
+            scope = f"notes dated {when}" + (f" ({start.strftime('%A')})" if days == 1 else "") + \
+                (", and undated notes" if undated else "")
             if not len(inside):
                 near = " and ".join(nearest) or "none"
                 return {"answer": f"No notes are dated {when}. The nearest dates with notes: {near}.",
@@ -398,6 +405,8 @@ class Notes:
             scope = (f"the {'first' if oldest else 'last'} time: {len(ids)} note{'s' if len(ids) > 1 else ''} "
                      f"dated {when or 'undated'} mentioning {target!r} (matched {', '.join(matched)}): "
                      + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
+        if on_scope:
+            on_scope(scope)
         chunks, vecs = v.chunks, v.vecs
         if ids is not None:
             keep = chunks["note_id"].isin(ids).to_numpy()
@@ -415,7 +424,7 @@ class Notes:
             if ids is not None:
                 forget_search_caches(chunks)
         titles = dict(zip(v.chunks["note_id"], v.chunks["title"]))
-        cited = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
+        cited = {int(n) for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", text) for n in group.split(",")}
         sources = [{"passage": n, "note_id": nid, "title": titles.get(nid, ""), "cited": n in cited}
                    for n, nid in enumerate(stats["notes"], 1)]
         log(f"answer: {len(sources)} passages from {len(ids) if ids is not None else 'all'} notes, "
@@ -440,12 +449,15 @@ class Notes:
             return [c.at[i0, "note_id"]], "", matched
         return [c.at[i, "note_id"] for i, m in picks if c.at[i, "date"] == when and m == matched], when, matched
 
-    def on_date(self, start, days):
-        """(notes dated start .. start+days-1, oldest first; nearest dated notes before/after when there are none)."""
+    def on_date(self, start, days, undated=False):
+        """(end, notes dated start .. start+days-1 oldest first (then the undated ones if `undated`), nearest dated
+        notes before/after when none are dated in the range)."""
         end = (start + timedelta(days=days - 1)).isoformat()
-        first = self.vault.chunks.groupby("note_id", sort=False)[["title", "date"]].first()
-        first = first[first["date"] != ""].sort_values("date")
+        every = self.vault.chunks.groupby("note_id", sort=False)[["title", "date"]].first()
+        first = every[every["date"] != ""].sort_values("date")
         inside = first[(first["date"] >= start.isoformat()) & (first["date"] <= end)]
+        if undated:   # a month or year: undated notes (a folder's "Books 2025") may be about it too
+            inside = pd.concat([inside, every[every["date"] == ""]])
         nearest = []
         if not len(inside):
             before = first[first["date"] < start.isoformat()]["date"]

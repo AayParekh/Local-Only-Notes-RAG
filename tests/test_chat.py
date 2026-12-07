@@ -134,3 +134,43 @@ def test_steps_and_cost(notes, router):
     s = chat.cost_summary([usage, {**usage, "prompt": 2000, "reply": 100, "seconds": 10.0}])
     assert s.startswith("2 questions: per question 1,300 prompt + 62 reply tokens (router 312)")
     assert "API cost $0" in s
+
+
+def test_find_period_and_route(router):
+    assert chat.find_period("what happened in 2026?", WED)[0] == (date(2026, 1, 1), 365)
+    assert chat.find_period("what did I do in March", WED)[0] == (date(2026, 3, 1), 31)
+    assert chat.find_period("during feb 2024", WED)[0] == (date(2024, 2, 1), 29)
+    assert chat.find_period("my 2026 goals", WED)[0] is None and chat.find_period("in 2099", WED)[0] is None
+    assert route0("Sam called me some time in 2026. What was the call about?", WED, "m") == \
+        ("period", date(2026, 1, 1), 365)
+    assert router["asked"] == []
+
+
+def test_when_lists_the_dates_from_the_index(notes, router):
+    router["reply"] = {"kind": "when", "target": "squat"}
+    text, _ = chat.respond(notes, "When did I squat?", "m", WED)
+    assert notes.seen[-1] == ["Daily/2026-04-02.md", "Fitness/Gym log.md", "Fitness/Running.md"]
+    assert "Notes that name 'squat':\n  2026-04-02 · 2026-04-02\n  undated · Gym log" in text
+
+
+def test_second_look_after_not_found(notes, router, monkeypatch):
+    calls = []
+
+    def answer(question, cfg, model, chunks, vecs):
+        ids = sorted(set(chunks["note_id"]))
+        calls.append(ids)
+        text = "NOT FOUND" if len(ids) > 4 else "found it [1, 2]"
+        return text, [], ["p"], [], "fact", {"notes": list(chunks["note_id"][:3]), "wall_s": 0.1,
+                                              "prompt_tokens": 100, "reply_tokens": 5}
+    monkeypatch.setattr(generate, "answer_question", answer)
+    r = chat.reply(notes, "What is my best squat?", "m", WED)
+    assert len(calls) == 2 and len(calls[1]) <= 4 and r["answer"] == "found it [1, 2]"
+    assert any(x.startswith("search: second look after NOT FOUND") for x in r["steps"])
+    assert [x[:3] for x in r["sources"]] == ["[1]", "[2]"]   # "[1, 2]" cites both; the 3rd passage is not listed
+    assert r["usage"]["prompt"] == 200
+
+
+def test_a_period_also_searches_undated_notes(notes, router):
+    text, _ = chat.respond(notes, "Which books did I read in 2025?", "m", WED)
+    assert "▸ search: notes dated 2025-01-01 to 2025-12-31, and undated notes" in text
+    assert "Reading/Books 2025.md" in notes.seen[-1] and "Daily/2026-04-02.md" not in notes.seen[-1]

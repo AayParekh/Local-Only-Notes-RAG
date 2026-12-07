@@ -20,6 +20,7 @@ question (cost_summary).
 Privacy: everything runs on this laptop (Ollama, the index in ~/.cache/journal-rag). Nothing is logged.
 """
 import argparse
+import calendar
 from datetime import date, timedelta
 import json
 import os
@@ -63,6 +64,28 @@ RELATIVE = [   # each match goes to relative_span
 ]
 
 
+PERIOD = [   # a whole month or year: "in March", "in March 2026", "during 2025"
+    rf"\b(?:in|during|throughout) ({_MONTH})\.?(?:,?\s+(\d{{4}}))?\b",
+    r"\b(?:in|during|throughout) (\d{4})\b",
+]
+
+
+def find_period(question, today):
+    """((first day, number of days), words) for a month or year in the question, else (None, ""). A month without
+    a year is the most recent one (this year's if it has begun)."""
+    q = question.lower()
+    m = re.search(PERIOD[0], q)
+    if m:
+        month = MONTHS[m[1]]
+        year = int(m[2]) if m[2] else (today.year if month <= today.month else today.year - 1)
+        return (date(year, month, 1), calendar.monthrange(year, month)[1]), m.group(0)
+    m = re.search(PERIOD[1], q)
+    if m and 1900 <= int(m[1]) <= today.year:
+        year = int(m[1])
+        return (date(year, 1, 1), 366 if calendar.isleap(year) else 365), m.group(0)
+    return None, ""
+
+
 def find_day_match(question, today):
     """((first day, number of days), the words that gave it) for a date in the question, else (None, "")."""
     q = question.lower()
@@ -88,15 +111,16 @@ def find_day(question, today):
     return find_day_match(question, today)[0]
 
 
-# ---- step 2: last / first / how often, a model naming the target ---------------------------------------------------
+# ---- step 2: when / last / first / how often, a model naming the target --------------------------------------------
 CUES = {"last": r"\b(?:last|latest|most recent(?:ly)?|recently)\b",
         "first": r"\b(?:first|earliest)\b",
-        "count": r"\b(?:how often|how many times|every time|each time|which days|what days|list (?:all|every))\b"}
+        "count": r"\b(?:how often|how many times|every time|each time|which days|what days|list (?:all|every))\b",
+        "when": r"^\W*(?:and |so |but )?when\b|\bwhat (?:day|date)\b|\bwhich (?:day|date)\b"}
 # KB:DECISION (2026-12-06) the model only names the target, in JSON forced by a schema, and only when a cue word is
 # in the question: in oterm the chat model decided whether to search, and for some wordings it answered "not in
 # your notes" without looking. A wrong kind here still searches (all notes); it never skips the pipeline.
 ROUTE_SCHEMA = {"type": "object", "properties": {
-    "kind": {"type": "string", "enum": ["last", "first", "count", "none"]},
+    "kind": {"type": "string", "enum": ["last", "first", "count", "when", "none"]},
     "target": {"type": "string"}}, "required": ["kind", "target"]}
 ROUTE_PROMPT = """\
 Classify a question about the user's own journal. Reply with JSON: {"kind": ..., "target": ...}.
@@ -104,24 +128,28 @@ kind "last": it asks about the LAST or most recent time of something ("when did 
   about the last time I saw Sam?", "the most recent time I went climbing").
 kind "first": it asks about the FIRST time ("when did I first meet Maya?", "my first climbing session").
 kind "count": it asks how often, or for every time or date ("how often did I go running?", "every time I saw Leo").
+kind "when": it asks WHEN something happened, without last or first ("when did I go bouldering?", "when was Maya's
+  birthday?", "what day did I move?").
 kind "none": anything else, including "last" or "first" in another sense ("the last book I read", "my first job",
   "what did I do last summer").
-target: for last/first/count, the person, place or thing, in the question's words, without "the", "my" or a
-  possessive: "Sam", "climbing", "Riverside Gallery", "Joe's Pizza" -> "Joe's Pizza". For "none": "".
+target: for last/first/count/when, the person, place, thing or event, in the question's words, without "the", "my"
+  or a possessive: "Sam", "climbing", "Riverside Gallery", "Joe's Pizza", "Maya's birthday", "bouldering". For
+  "none": "".
 """
 
 
 def route(question, today, router_model):
-    """(decision, why, router tokens). decision: ("day", start, days) | ("last" | "first" | "count", target) |
-    ("all",); why: how it was reached, for the step lines; tokens: (prompt, reply) of the router call, (0, 0) if none."""
-    span, words = find_day_match(question, today)
-    if span is not None:
-        end = span[0] + timedelta(days=span[1] - 1)
-        dates = span[0].isoformat() + (f" to {end.isoformat()}" if span[1] > 1 else "")
-        return ("day", *span), f'date rule: "{words}" -> {dates}', (0, 0)
+    """(decision, why, router tokens). decision: ("day" | "period", start, days) | ("last" | "first" | "count" |
+    "when", target) | ("all",); why: how it was reached, for the step lines; tokens: (prompt, reply) of the router
+    call, (0, 0) if none. "period" is a whole month or year: undated notes are searched with it."""
+    for kind, (span, words) in (("day", find_day_match(question, today)), ("period", find_period(question, today))):
+        if span is not None:
+            end = span[0] + timedelta(days=span[1] - 1)
+            dates = span[0].isoformat() + (f" to {end.isoformat()}" if span[1] > 1 else "")
+            return (kind, *span), f'date rule: "{words}" -> {dates}', (0, 0)
     cued = {k for k, pattern in CUES.items() if re.search(pattern, question.lower())}
     if not cued:
-        return ("all",), "no date or last/first/how-often words -> all notes", (0, 0)
+        return ("all",), "no date or when/last/first/how-often words -> all notes", (0, 0)
     from journal_rag.generate import client
     r = client().chat(model=router_model, format=ROUTE_SCHEMA, think=False, options={"temperature": 0},
                       messages=[{"role": "system", "content": ROUTE_PROMPT}, {"role": "user", "content": question}])
@@ -139,17 +167,50 @@ def route(question, today, router_model):
 
 
 # ---- the loop ------------------------------------------------------------------------------------------------------
-def reply(notes, question, router_model, today=None):
+NOT_FOUND = re.compile(r"^\W*NOT FOUND\W*$")
+SECOND_LOOK_NOTES = 4
+WHEN_LISTED = 10
+
+
+def reply(notes, question, router_model, today=None, on_step=None):
     """One question, answered: {"steps": [step lines], "answer": text, "sources": ["[n] title"], "flags": [warnings],
-    "usage": router and answer tokens, and seconds}. The terminal (respond) and the web page (web.py) show it."""
+    "usage": router and answer tokens, and seconds}. on_step(line) is called as each step happens (the web page
+    shows them live). The terminal (respond) and the web page (web.py) show the result."""
     today = today or date.today()
     t0 = time.perf_counter()
+    out = {"steps": [], "answer": "", "sources": [], "flags": [],
+           "usage": {"router_prompt": 0, "router_reply": 0, "prompt": 0, "reply": 0}}
+
+    def step(line):
+        out["steps"].append(line)
+        if on_step:
+            on_step(line)
+
     r, why, router_tokens = route(question, today, router_model)
-    out = {"steps": [f"route: {why}"], "answer": "", "sources": [], "flags": [],
-           "usage": {"router_prompt": router_tokens[0], "router_reply": router_tokens[1], "prompt": 0, "reply": 0}}
+    out["usage"].update(router_prompt=router_tokens[0], router_reply=router_tokens[1])
+    step(f"route: {why}")
+    model = notes.cfg["llm_model"]
+
+    def run(**kw):
+        shown = []
+
+        def on_scope(scope):
+            shown.append(scope)
+            step(f"search: {scope}; writing with {model}")
+        a = notes.answer(question, warn=warn, on_scope=on_scope, **kw)
+        if not shown:   # no notes in scope: no model ran
+            step(f"search: {a['scope']}")
+        out["usage"]["prompt"] += a["prompt_tokens"]
+        out["usage"]["reply"] += a["reply_tokens"]
+        if a["prompt_tokens"]:
+            step(f"answer: {len(a['sources'])} passages, citation check {a['citation_check']}, "
+                 f"{a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} reply tokens")
+        return a
+
     with notes.lock:
         stats = notes.refresh()
         warn = mcp_server.warning(stats)
+        extra = ""
         if r[0] == "count":
             match, total, others, picks = notes.mentions(r[1], False, mcp_server.MAX_K)
             if match == "similar meaning":
@@ -162,17 +223,38 @@ def reply(notes, question, router_model, today=None):
                                  + (f"\n  ({others} more mention only some of the words)" if others else ""))
             if warn:
                 out["flags"].append(warn)
+            a = None
+        elif r[0] == "when":
+            # KB:DECISION (2026-12-06) "when did I ..." without last/first: the dates come from the index, not the answer
+            # model, which once answered with the entry's own "today" instead of its date. The notes naming the target (all
+            # its words) are searched by the pipeline, and their dates and titles are listed under its answer.
+            match, total, _, picks = notes.mentions(r[1], False, mcp_server.MAX_K)
+            if match == "similar meaning":
+                step(f"when: no note names {r[1]!r}; searching all notes")
+                a = run()
+            else:
+                c = notes.vault.chunks
+                ids = [c.at[i, "note_id"] for i, _ in picks]
+                a = run(ids=ids, scope=f"the {total} note{'s' if total > 1 else ''} naming {r[1]!r}")
+                listed = [f"{c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in picks[:WHEN_LISTED]]
+                more = f" (newest {WHEN_LISTED} of {total})" if total > WHEN_LISTED else ""
+                extra = f"\n\nNotes that name {r[1]!r}{more}:\n" + "\n".join(f"  {x}" for x in listed)
         else:
-            span = r[1:] if r[0] == "day" else None
+            span = r[1:] if r[0] in ("day", "period") else None
             target = r[1] if r[0] in ("last", "first") else ""
-            a = notes.answer(question, span, target, r[0] == "first", warn)
-            out["usage"].update(prompt=a["prompt_tokens"], reply=a["reply_tokens"])
-            out["steps"].append(f"search: {a['scope']}")
-            if a["prompt_tokens"]:
-                out["steps"].append(f"answer: {notes.cfg['llm_model']}, {len(a['sources'])} passages, citation check "
-                                    f"{a['citation_check']}, {a['prompt_tokens']:,} prompt + {a['reply_tokens']:,} "
-                                    f"reply tokens")
-            out["answer"] = a["answer"]
+            a = run(span=span, target=target, oldest=r[0] == "first", undated=r[0] == "period")
+            if NOT_FOUND.match(a["answer"]) and r[0] in ("all", "period") and a["sources"]:
+                # KB:DECISION (2026-12-06) a second look after NOT FOUND: the best-matching notes searched again on
+                # their own, so more of each (k_final passages among 4 notes, not 10 spread over many) reaches the
+                # answer model. The owner's case: the note titled for a call ranked 4th, the call's passage was not
+                # among the 10, and the answer was NOT FOUND. Not evaluated on the question set.
+                top = list(dict.fromkeys(x["note_id"] for x in a["sources"]))[:SECOND_LOOK_NOTES]
+                titles = "; ".join(dict.fromkeys(x["title"] for x in a["sources"] if x["note_id"] in top))
+                again = run(ids=top, scope=f"second look after NOT FOUND, the {len(top)} best-matching notes: {titles}")
+                if not NOT_FOUND.match(again["answer"]):
+                    a = again
+        if a is not None:
+            out["answer"] = a["answer"] + extra
             cited = [x for x in a["sources"] if x["cited"]] or a["sources"]
             out["sources"] = [f"[{x['passage']}] {x['title']}" for x in cited]
             if a["citation_check"] == "flagged":
