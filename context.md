@@ -79,7 +79,6 @@ journal-rag/
   config.yaml, pyproject.toml, uv.lock
   eval/results.csv, eval/per_question/, eval/audit/, eval/routing/   # ids and scores, no text
   examples/notes/                   # made-up vault for the quick start and tests
-  ollama/*.Modelfile                # chat-model defaults for oterm
   src/journal_rag/
     config.py                       # shared by everything
     core/   ingest chunk embed check_embeddings search rerank router generate llm

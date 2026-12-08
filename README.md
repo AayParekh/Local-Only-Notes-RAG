@@ -194,7 +194,6 @@ src/journal_rag/
 tests/           made-up notes and fake models only
 examples/notes/  a made-up vault for the quick start and the tests
 eval/            run logs: ids, settings and scores, no note text
-ollama/          Ollama Modelfiles: chat-model presets for MCP clients
 context.md       the engineering spec and decision log
 ```
 

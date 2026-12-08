@@ -310,11 +310,3 @@ def test_server_starts_without_loading_torch():
             "print(sorted(m for m in ('torch', 'transformers', 'sentence_transformers') if m in sys.modules))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
-
-
-def test_modelfile_system_is_the_server_instructions():
-    # oterm drops MCP server instructions, so the chat model gets them from the Modelfile's SYSTEM instead
-    files = sorted((Path(__file__).parent.parent / "ollama").glob("*.Modelfile"))
-    assert len(files) >= 2
-    for f in files:
-        assert f.read_text().split('SYSTEM """', 1)[1].rsplit('"""', 1)[0] == mcp_server.INSTRUCTIONS, f.name

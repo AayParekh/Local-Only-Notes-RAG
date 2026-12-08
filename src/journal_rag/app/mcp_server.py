@@ -112,8 +112,8 @@ class Answer(TypedDict):
 
 # KB:GOTCHA (2026-12-06) "If nothing relevant comes back, say the notes do not cover it" let e4b skip the tool and say
 # so at once for fact-like questions ("When was Sam's birthday?"): 5/16 held-out questions called a tool; 16/16 now.
-# KB:GOTCHA oterm (pydantic-ai, include_instructions off) never shows these to its model; they are copied into
-# ollama/gemma4-notes.Modelfile as SYSTEM (a test keeps them equal). Change both, then re-run `ollama create`.
+# KB:GOTCHA some clients never show these to their model (oterm: pydantic-ai, include_instructions off); such a client
+# needs them in its own system prompt.
 INSTRUCTIONS = """\
 Tools over the user's own notes or journal entries, stored on this computer.
 Call a tool for every question about the user's own life: people, places, events, plans, what they did or wrote.
@@ -565,8 +565,8 @@ def build_server(notes, tools=None):
             return {"note_id": note_id, "title": title.iloc[0] if len(title) else Path(note_id).stem,
                     "text": text[:MAX_NOTE_CHARS], "truncated": cut}
 
-    # KB:DECISION today's date goes into ask_notes' description when the server starts, since the Modelfile's
-    # instructions are fixed; relative days are still worked out at call time (parse_span), so a chat left open past
+    # KB:DECISION today's date goes into ask_notes' description when the server starts, since INSTRUCTIONS
+    # are fixed text; relative days are still worked out at call time (parse_span), so a chat left open past
     # midnight stays right.
     today = date.today()
     ask_description = (
