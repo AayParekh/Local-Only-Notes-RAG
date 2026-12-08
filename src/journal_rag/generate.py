@@ -192,6 +192,8 @@ VARIANTS["v13"] = {**VARIANTS["v9"], "route_systems": {"opinion": SYSTEM_V12}}
 # KB:SPEC (§7 stage 5, item 15, 2026-12-07) v14 = v13 with multi-note-routed questions on the length rule too: in the
 # owner's replay, 4 of 9 partial answers were multi-note-routed and unchanged under v13 (v9's prompt for them).
 VARIANTS["v14"] = {**VARIANTS["v9"], "route_systems": {"opinion": SYSTEM_V12, "multi-note": SYSTEM_V12}}
+# KB:DECISION (§7 stage 5, item 15) v14 adopted 2026-12-07 (config.yaml): dev 64.4 / 64.4 / 62.2% vs v13's 62.2 / 63.3 /
+# 61.1%, multi-note-routed unchanged (3 of 6); owner's replay: multi-note-routed 5 better of 5 (v13: 0 / 4 / 1).
 
 
 def variant(cfg):
