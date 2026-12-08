@@ -7,7 +7,7 @@ import threading
 import pytest
 from test_chat import notes, router, vault_dir  # noqa: F401  (fixtures)
 
-from journal_rag import feedback, web
+from journal_rag.app import feedback, web
 
 
 @pytest.fixture

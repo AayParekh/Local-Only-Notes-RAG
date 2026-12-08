@@ -1,7 +1,7 @@
 """Citation check, passage cleanup and context assembly (no model calls)."""
 import pandas as pd
 
-from journal_rag.generate import (
+from journal_rag.core.generate import (
     assemble_context,
     build_prompt,
     check_citations,

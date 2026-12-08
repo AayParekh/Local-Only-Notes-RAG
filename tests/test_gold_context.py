@@ -3,8 +3,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from journal_rag import generate
-from journal_rag.generate import answer_question, gold_passages, SYSTEM_LIST, SYSTEM_V1
+from journal_rag.core import generate
+from journal_rag.core.generate import (
+    answer_question,
+    gold_passages,
+    SYSTEM_LIST,
+    SYSTEM_V1,
+)
 
 
 def notes(n_long=6, tokens=900):

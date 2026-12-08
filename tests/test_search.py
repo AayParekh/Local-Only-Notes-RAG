@@ -1,6 +1,13 @@
 import numpy as np
 
-from journal_rag.search import rare_bonus, rare_terms, rrf, search, tokenize, top_ids
+from journal_rag.core.search import (
+    rare_bonus,
+    rare_terms,
+    rrf,
+    search,
+    tokenize,
+    top_ids,
+)
 
 
 def ids(hits):

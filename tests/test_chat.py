@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import pytest
 from test_mcp_server import CFG, fake_embed
 
-from journal_rag import chat, generate, mcp_server, search
-from journal_rag.vault import FolderSource
+from journal_rag.app import chat, mcp_server
+from journal_rag.app.vault import FolderSource
+from journal_rag.core import generate, search
 
 WED = date(2026, 12, 9)   # a Wednesday
 

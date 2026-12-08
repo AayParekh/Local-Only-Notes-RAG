@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from journal_rag import search
+from journal_rag.core import search
 
 
 class FakeTokenizer:

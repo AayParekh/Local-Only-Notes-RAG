@@ -1,6 +1,6 @@
 from conftest import n_words
 
-from journal_rag.chunk import pack, shrink, split_to_units
+from journal_rag.core.chunk import pack, shrink, split_to_units
 
 
 def test_short_piece_is_kept_whole(tok):

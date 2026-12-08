@@ -73,21 +73,22 @@ question
   -> [MCP server: search_notes, ask_notes]   (planned)
 ```
 
-**Repo layout (current)**
+**Repo layout (current; split into subpackages 2026-12-07)**
 ```
 journal-rag/
-  config.yaml
-  pyproject.toml, uv.lock
-  eval/results.csv                  # one row per run, no text
+  config.yaml, pyproject.toml, uv.lock
+  eval/results.csv, eval/per_question/, eval/audit/, eval/routing/   # ids and scores, no text
+  examples/notes/                   # made-up vault for the quick start and tests
+  ollama/*.Modelfile                # chat-model defaults for oterm
   src/journal_rag/
-    config.py ingest.py chunk.py embed.py check_embeddings.py
-    search.py generate.py
-    sample_notes.py prep_questions.py evaluate.py        # evaluate.py: code written, save it here
-    sweep.py compare.py                                  # code written
-    rerank.py                                            # code written
-    (planned) tools.py agent.py mcp_server.py
+    config.py                       # shared by everything
+    core/   ingest chunk embed check_embeddings search rerank router generate llm
+    app/    chat web mcp_server feedback vault dayone dayone_probe (+ web_page.html, fonts/)
+    evals/  prep_questions evaluate judge compare* sweep pass_at_k variant_check replay plots ... (one-off checks too)
+    tags/   topics tag              # §12 side project
+  tests/
 ```
-The package and repo are still named `journal_rag` / `journal-rag`. Renaming is optional; do it in one commit if at all, since every import uses the package name.
+Dependencies point one way: `app`, `evals` and `tags` import `core`; `core` imports only `config`. Run modules as `python -m journal_rag.<package>.<module>`.
 
 **Config keys** (`config.yaml`; every run logs the ones in bold)
 
@@ -531,7 +532,7 @@ Stage 4 chooses the chunk size, the budget and the answer model together, becaus
 | 10 | Generation: answer model, `k_final`, prompt, passage order, URL cleanup, stricter NOT FOUND scoring (§7 stages 4–5) | done: stage 4 (gemma4:e4b, 150, `k_final` 10); stage 5 done: v2 tied (kept v1), v3 list routing, v4 best passage last, v5 link cleanup locked; v6 titles and v7 list counts not kept; after the holdout, v8 (top note for every route) not kept, v9 (top note for fact-routed too) locked; 5c rare-word boost locked (0.05 / 0.01) |
 | 11 | Tools, phase A | skipped (§5.9); the list path is v3 |
 | 12 | Agent loop, phase B | skipped (§5.9) |
-| 13 | Holdout run, write-up, README with a small synthetic notes set | holdout done (48.2% pass@1, §7); write-up and README not done (§10 item 5) |
+| 13 | Holdout run, write-up, README with a small synthetic notes set | holdout done (48.2% pass@1, §7); README done (2026-12-07); write-up goes in a separate design doc (§10 item 5) |
 | 14 | MCP server and skill (§5.10): local-only client chosen; tools, converters for Notion and Day One exports, synthetic-set check | in progress: server, vault index, Day One source and tests built; run on `examples/notes`, a fake Day One and the owner's real Day One journal; closed (§10 item 5): synthetic-set eval, Notion converter and choosing another client not done |
 | 15 | Client for the owner: oterm tried; tool-calling models tested (`tool_route_eval.py`); terminal chat `chat.py` and browser page `web.py` call the pipeline on every question, with steps and per-task cost shown (§5.10) | done (2026-12-06) |
 
@@ -561,11 +562,11 @@ No hour estimates: v1's were guesses and the actual path has changed.
    - *Date paths not scored.* `day`, `last_time_of` / `first_time_of`, and the when / count / did steps (§5.10) were checked by hand and by `tool_route_eval` (routing only); the question set has no date questions, so their answers have no score.
    - *Locks not checked on a second note set.* Every §7 lock was chosen on the owner's journal; no synthetic question set was written to rerun the harness on other notes (§5.10). For anyone else's notes the settings are defaults, not tested results.
    - *Pick and multi-note.* Pick (the latest of several values wins) needs reliable dates within notes (§7 stage 5b); multi-note (combine several notes) is helped by v14's length rule but stays at 3 of 6 routed on dev. Both stay weak.
-   - *Not built:* a Notion converter, a test of another local MCP client (LM Studio etc.; the owner uses `chat.py` / `web.py`), the write-up, and finishing the README (§11). `README.md` and `examples/notes` exist, but the README's status table and config predate the holdout and v14.
+   - *Not built:* a Notion converter, a test of another local MCP client (LM Studio etc.; the owner uses `chat.py` / `web.py`), the write-up (§11; the owner is writing a separate design doc). The README was rewritten as a user guide the same day; the build timeline moves to the design doc.
 
 ## 11. Deliverables
 
-- CLI: `python -m journal_rag.search "question"` and `python -m journal_rag.generate "question"`.
+- CLI: `python -m journal_rag.core.search "question"` and `python -m journal_rag.core.generate "question"`.
 - `eval/results.csv` with every run, plus the `compare.py` table.
 - A short write-up: results table, what helped, what did not, failure analysis by category.
 - A README with a small synthetic notes set so someone else can run it (no real notes).

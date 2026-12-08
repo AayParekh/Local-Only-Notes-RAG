@@ -12,9 +12,10 @@ from mcp import Client
 import pytest
 from test_mcp_server import CFG, CountingEmbed, fake_embed
 
-from journal_rag import dayone, generate, mcp_server, search
-from journal_rag.dayone import DayOneSource, entry_note, entry_title
-from journal_rag.vault import Vault
+from journal_rag.app import dayone, mcp_server
+from journal_rag.app.dayone import DayOneSource, entry_note, entry_title
+from journal_rag.app.vault import Vault
+from journal_rag.core import generate, search
 
 FAKE = Path(__file__).with_name("fake_dayone.py")
 TOPICS = ["squat 100 kg at the gym", "lemon pasta for dinner", "walked the market in Oaxaca", "read Piranesi",

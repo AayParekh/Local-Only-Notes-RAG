@@ -1,7 +1,7 @@
 """cite_counts.py: each reply's citation pattern, counted per router label (made-up replies)."""
 import pandas as pd
 
-from journal_rag.cite_counts import declines, kind, table
+from journal_rag.evals.cite_counts import declines, kind, table
 
 
 def test_kinds():

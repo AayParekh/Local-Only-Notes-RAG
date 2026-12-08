@@ -4,12 +4,12 @@ from math import isclose
 import pandas as pd
 import pytest
 
-from journal_rag.compare import paired_bootstrap
-from journal_rag.evaluate import rank_metrics, within_budget
-from journal_rag.judge import declined
-from journal_rag.pass_at_k import pass_rates
-from journal_rag.scoring import answer_ok, split_phrases
-from journal_rag.textnorm import norm, phrase_in
+from journal_rag.evals.compare import paired_bootstrap
+from journal_rag.evals.evaluate import rank_metrics, within_budget
+from journal_rag.evals.judge import declined
+from journal_rag.evals.pass_at_k import pass_rates
+from journal_rag.evals.scoring import answer_ok, split_phrases
+from journal_rag.evals.textnorm import norm, phrase_in
 
 # --- phrase matching ----------------------------------------------------------------------------------------------
 

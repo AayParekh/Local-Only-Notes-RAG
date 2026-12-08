@@ -3,7 +3,8 @@ import json
 
 from test_chat import notes, router, vault_dir  # noqa: F401  (fixtures)
 
-from journal_rag import chat, feedback, replay
+from journal_rag.app import chat, feedback
+from journal_rag.evals import replay
 
 
 def test_replay_judges_rated_answers(notes, router, monkeypatch, capsys):  # noqa: F811

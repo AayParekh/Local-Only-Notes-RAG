@@ -12,8 +12,9 @@ from mcp import Client
 import numpy as np
 import pytest
 
-from journal_rag import generate, mcp_server, search
-from journal_rag.vault import FolderSource, Vault
+from journal_rag.app import mcp_server
+from journal_rag.app.vault import FolderSource, Vault
+from journal_rag.core import generate, search
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "notes"
 DIM = 256
@@ -305,7 +306,7 @@ def test_server_starts_without_loading_torch():
     # KB:GOTCHA oterm (pydantic-ai) drops an MCP server that takes over 5 s to start; torch alone takes ~3 s.
     import subprocess
     import sys
-    code = ("import sys, journal_rag.mcp_server, journal_rag.dayone; "
+    code = ("import sys, journal_rag.app.mcp_server, journal_rag.app.dayone; "
             "print(sorted(m for m in ('torch', 'transformers', 'sentence_transformers') if m in sys.modules))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"

@@ -1,7 +1,7 @@
 """variant_check.py: two versions' judged runs compared, averaged over runs (made-up runs, no models)."""
 import pandas as pd
 
-from journal_rag import compare_runs, variant_check
+from journal_rag.evals import compare_runs, variant_check
 
 
 def write_run(dirs, run_id, version, ys, routes, answer_s):

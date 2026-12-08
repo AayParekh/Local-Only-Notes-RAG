@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from journal_rag.config import apply_overrides
-from journal_rag.suggest_questions import ensure_local
+from journal_rag.core.llm import ensure_local
 
 
 class FakeOllama:
