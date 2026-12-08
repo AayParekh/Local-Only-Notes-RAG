@@ -121,9 +121,7 @@ By default the server offers two tools:
 > would send your notes to its provider.
 
 A small local chat model may still answer without calling a tool, and Ollama can't force a tool call. The browser and
-terminal chats don't have this problem: they always search. For [oterm](https://github.com/ggozad/oterm), run
-`ollama create gemma4-notes -f ollama/gemma4-notes.Modelfile`, choose `gemma4-notes` in the chat, and add
-`"--answer-model", "gemma4-notes"` to the server's `args`, so one copy of the model serves both.
+terminal chats don't have this problem: they always search.
 
 ## Configuration
 
@@ -155,7 +153,8 @@ results. The design doc covers the method, the experiments and the per-category 
   of several notes is newest.
 - **Questions that combine several notes** are answered correctly only about half the time.
 - **Date questions** (last time, how often, on a given day) were checked by hand but not scored.
-- **No Notion support** yet, and no MCP client other than oterm has been tried.
+- **No Notion support** yet. The MCP server is lightly tested with clients; the browser and terminal chats are the
+  main way to use it.
 - Only Markdown text is indexed; PDFs, images and other attachments are skipped.
 
 ## Development
@@ -195,7 +194,7 @@ src/journal_rag/
 tests/           made-up notes and fake models only
 examples/notes/  a made-up vault for the quick start and the tests
 eval/            run logs: ids, settings and scores, no note text
-ollama/          chat-model presets for oterm
+ollama/          Ollama Modelfiles: chat-model presets for MCP clients
 context.md       the engineering spec and decision log
 ```
 
