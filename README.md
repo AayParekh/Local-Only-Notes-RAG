@@ -6,6 +6,10 @@ own computer: the search model, the answer model and the index. No note text is 
 It reads a folder of Markdown files (an Obsidian vault, for example) or a Day One journal. You can use it from a chat
 page in your browser, a terminal chat, or a local MCP client.
 
+**Deployed agent:** <https://github.com/AayParekh/Local-Only-Notes-RAG>. This is the code to run, not a hosted web app:
+the agent runs on your own computer, because hosting it would mean sending note text to someone else's server. To use
+it, [install it](#install) and follow the [three tasks to try](#three-tasks-to-try) on the made-up example notes.
+
 ## Features
 
 - **Cited answers.** Each answer cites numbered passages, and every citation is checked against the passages the model
@@ -29,7 +33,7 @@ page in your browser, a terminal chat, or a local MCP client.
 ## Install
 
 ```sh
-git clone <this repo> && cd journal-rag
+git clone https://github.com/AayParekh/Local-Only-Notes-RAG.git journal-rag && cd journal-rag
 uv sync
 ```
 
@@ -49,6 +53,48 @@ Once the embedding model is downloaded, set `HF_HUB_OFFLINE=1` so nothing is fet
 ```sh
 export HF_HUB_OFFLINE=1
 ```
+
+## Three tasks to try
+
+For graders. All three use the made-up notes in [`examples/notes`](examples/notes). After [installing](#install), start
+the chat page and leave the terminal open:
+
+```sh
+uv run python -m journal_rag.app.web --notes-dir examples/notes
+```
+
+The page opens at http://127.0.0.1:8765 and its header reads "11 notes · gemma4:e4b · prompt v14" and today's date.
+The first answer can take about a minute while the models load; later ones take a few seconds to half a minute. Each
+answer has a folded "steps" line above it: click it to see what the agent did. The wording of an answer may differ a
+little from what is shown here.
+
+### 1. A cited answer, then a follow-up
+
+1. Type `Who did I go to Oaxaca with?` and press Enter.
+2. You should see an answer naming **Sam**, with a quote from the note and a highlighted citation number. Under
+   "Sources" is **Oaxaca trip**; click it, or the number, to read the passage the model was given.
+3. Without pressing "New chat", type `What did we make in the cooking class?`
+4. You should see **mole amarillo and tortillas**. The steps show the question rewritten to stand alone, as
+   "What did I and Sam make in the cooking class in Oaxaca?".
+5. You should also see a warning that the citation check was flagged: the model cited passages without quoting them,
+   and the check caught it. This is expected.
+
+### 2. A question limited to a period
+
+1. Press "New chat".
+2. Type `Did I call Mum in March 2026?`
+3. You should see **yes**, citing the note **2026-03-14**, then a list of the notes from March that name Mum (that one
+   note).
+4. Open the steps. A fixed date rule turned "in March 2026" into 2026-03-01 to 2026-03-31, the model named the person
+   (`"kind": "did", "target": "Mum"`), and only 1 note was searched.
+
+### 3. A question the notes can't answer
+
+1. Press "New chat".
+2. Type `What is my blood type?`
+3. You should see **NOT FOUND** and no made-up answer. The passages are listed as "Passages read · none cited".
+4. Open the steps. After the first NOT FOUND, the agent took a second look at the 4 best-matching notes before giving
+   up.
 
 ## Usage
 
@@ -156,6 +202,66 @@ results. The design doc covers the method, the experiments and the per-category 
 - **No Notion support** yet. The MCP server is lightly tested with clients; the browser and terminal chats are the
   main way to use it.
 - Only Markdown text is indexed; PDFs, images and other attachments are skipped.
+
+## Concepts used
+
+Source paths are under [`src/journal_rag/`](src/journal_rag). The agent follows a fixed pipeline: the code decides the
+steps, and a model is asked only for specific decisions. A tool-calling agent loop was considered and not built
+(`context.md` §5.9).
+
+### Tools and harnesses
+
+| Concept | How it is used | File |
+|---|---|---|
+| Structured output | A JSON schema forces the model's reply when labelling a question, rewriting a follow-up and judging an answer | [`core/router.py`](src/journal_rag/core/router.py), [`app/chat.py`](src/journal_rag/app/chat.py), [`evals/judge.py`](src/journal_rag/evals/judge.py) |
+| Guardrails | Every citation is checked against the passages; models that don't run locally are refused; the web page rejects other sites | [`core/generate.py`](src/journal_rag/core/generate.py), [`core/llm.py`](src/journal_rag/core/llm.py), [`app/web.py`](src/journal_rag/app/web.py) |
+| Dynamic instructions | The system prompt is chosen per question, by its type | [`core/generate.py`](src/journal_rag/core/generate.py) |
+
+### Reasoning
+
+| Concept | How it is used | File |
+|---|---|---|
+| Reasoning | Thinking mode is a setting, off by default; turning it on was tested and not kept (`context.md` §7) | [`core/generate.py`](src/journal_rag/core/generate.py), [`config.yaml`](config.yaml) |
+| Inspecting reasoning tokens | With thinking on, each reply's thinking text is saved beside it for reading | [`core/generate.py`](src/journal_rag/core/generate.py), [`evals/evaluate.py`](src/journal_rag/evals/evaluate.py) |
+
+### Evaluation
+
+| Concept | How it is used | File |
+|---|---|---|
+| Offline eval suite | A gold dataset with deterministic checks. The questions are private, so only scores are in the repo (`eval/`) | [`evals/evaluate.py`](src/journal_rag/evals/evaluate.py), [`evals/scoring.py`](src/journal_rag/evals/scoring.py) |
+| Model-as-a-judge | A local model grades against a reference answer and a rubric | [`evals/judge.py`](src/journal_rag/evals/judge.py) |
+| pass@1, pass@k, pass^k | Over repeated runs of one configuration | [`evals/pass_at_k.py`](src/journal_rag/evals/pass_at_k.py) |
+| Online evals | Live replies get the citation check and optional user ratings; rated questions can be replayed and judged | [`app/feedback.py`](src/journal_rag/app/feedback.py), [`evals/replay.py`](src/journal_rag/evals/replay.py) |
+| Hill-climbing write-up | Each experiment, its decision rule and its result (§7) | [`context.md`](context.md) |
+
+### RAG and data access
+
+| Concept | How it is used | File |
+|---|---|---|
+| Semantic RAG | Embedding search over note chunks, then a cited answer | [`core/embed.py`](src/journal_rag/core/embed.py), [`core/search.py`](src/journal_rag/core/search.py), [`core/generate.py`](src/journal_rag/core/generate.py) |
+| Reranking | A cross-encoder; built and tested, off by default | [`core/rerank.py`](src/journal_rag/core/rerank.py) |
+| Hybrid search | Dense and BM25 combined by reciprocal rank fusion; built and tested, off by default | [`core/search.py`](src/journal_rag/core/search.py) |
+| Named entity matching | The model names the person, place or thing asked about, and notes are matched on those words | [`app/chat.py`](src/journal_rag/app/chat.py), [`app/mcp_server.py`](src/journal_rag/app/mcp_server.py) |
+| Permissions on data access | Day One is only ever read; the MCP tools are read-only and only two are offered by default | [`app/dayone.py`](src/journal_rag/app/dayone.py), [`app/mcp_server.py`](src/journal_rag/app/mcp_server.py) |
+
+### Multi-agent patterns
+
+| Concept | How it is used | File |
+|---|---|---|
+| Router pattern | Each question is sent down a path (dated, last or first time, count, all notes). The paths are code, not separate agents | [`app/chat.py`](src/journal_rag/app/chat.py), [`core/router.py`](src/journal_rag/core/router.py) |
+
+### Memory and context
+
+| Concept | How it is used | File |
+|---|---|---|
+| Context trimming or truncation | Only the last 3 turns are kept, each cut to 800 characters; long notes are cut to fit | [`app/chat.py`](src/journal_rag/app/chat.py), [`core/generate.py`](src/journal_rag/core/generate.py) |
+
+### MCP
+
+| Concept | How it is used | File |
+|---|---|---|
+| Third-party MCP server | Day One's own server supplies journal entries (needs Day One to try) | [`app/dayone.py`](src/journal_rag/app/dayone.py) |
+| Your own MCP server | Serves the notes to a local MCP client | [`app/mcp_server.py`](src/journal_rag/app/mcp_server.py) |
 
 ## Development
 
