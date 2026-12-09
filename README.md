@@ -86,7 +86,7 @@ little from what is shown here.
 3. You should see **yes**, citing the note **2026-03-14**, then a list of the notes from March that name Mum (that one
    note).
 4. Open the steps. A fixed date rule turned "in March 2026" into 2026-03-01 to 2026-03-31, the model named the person
-   (`"kind": "did", "target": "Mum"`), and only 1 note was searched.
+   (`"kind": "did", "target": "Mum"`) in the router call, and only 1 note was searched.
 
 ### 3. A question the notes can't answer
 
@@ -119,7 +119,7 @@ uv run python -m journal_rag.app.web --dayone            # or --notes-dir ~/Note
 The page is served on 127.0.0.1 only, refuses requests from other sites and loads nothing from the internet. A
 conversation lives only in its browser tab. Options: `--port` (default 8765) and `--no-browser`.
 
-You can rate answers on the page. Ratings are optional and are the only thing ever written to disk: they go to
+You can rate answers on the page. Ratings are optional and, apart from the index, the only thing written to disk: they go to
 `<index dir>/feedback.jsonl`, readable only by you. `python -m journal_rag.app.feedback` prints counts and writes an
 export with no note text in it.
 
@@ -191,7 +191,8 @@ The current prompt (v14) averaged 51.5% over three runs on the same questions. T
 once, so 51.5% is a check that the later prompts didn't make things worse, not a fresh score.
 
 Every setting was tuned on one person's journal, so on other notes treat them as reasonable defaults, not tested
-results. The design doc covers the method, the experiments and the per-category results.
+results. [DESIGN.md](DESIGN.md) covers the design and the method; each experiment and the per-category results are in
+[`context.md`](context.md) §7.
 
 ## Known limitations
 
@@ -206,16 +207,18 @@ results. The design doc covers the method, the experiments and the per-category 
 ## Concepts used
 
 Source paths are under [`src/journal_rag/`](src/journal_rag). The agent follows a fixed pipeline: the code decides the
-steps, and a model is asked only for specific decisions. A tool-calling agent loop was considered and not built
-(`context.md` §5.9).
+steps, and a model is asked only for specific decisions. Two of them come up below. The **router call** names the kind
+and target of a question with a cue word such as last, first or how many (`last` + `Sam`), which picks the notes to
+search. The **labeller** sorts every question as fact, pick, list, multi-note or opinion, which picks the answer prompt.
+A tool-calling agent loop was considered and not built (`context.md` §5.9).
 
 ### Tools and harnesses
 
 | Concept | How it is used | File |
 |---|---|---|
-| Structured output | A JSON schema forces the model's reply when labelling a question, rewriting a follow-up and judging an answer | [`core/router.py`](src/journal_rag/core/router.py), [`app/chat.py`](src/journal_rag/app/chat.py), [`evals/judge.py`](src/journal_rag/evals/judge.py) |
+| Structured output | A JSON schema forces the model's reply in the labeller and the router call, when rewriting a follow-up and when judging an answer | [`core/router.py`](src/journal_rag/core/router.py), [`app/chat.py`](src/journal_rag/app/chat.py), [`evals/judge.py`](src/journal_rag/evals/judge.py) |
 | Guardrails | Every citation is checked against the passages; models that don't run locally are refused; the web page rejects other sites | [`core/generate.py`](src/journal_rag/core/generate.py), [`core/llm.py`](src/journal_rag/core/llm.py), [`app/web.py`](src/journal_rag/app/web.py) |
-| Dynamic instructions | The system prompt is chosen per question, by its type | [`core/generate.py`](src/journal_rag/core/generate.py) |
+| Dynamic instructions | The system prompt is chosen per question, by the labeller's category | [`core/generate.py`](src/journal_rag/core/generate.py), [`core/router.py`](src/journal_rag/core/router.py) (the labeller) |
 
 ### Reasoning
 
@@ -241,14 +244,14 @@ steps, and a model is asked only for specific decisions. A tool-calling agent lo
 | Semantic RAG | Embedding search over note chunks, then a cited answer | [`core/embed.py`](src/journal_rag/core/embed.py), [`core/search.py`](src/journal_rag/core/search.py), [`core/generate.py`](src/journal_rag/core/generate.py) |
 | Reranking | A cross-encoder; built and tested, off by default | [`core/rerank.py`](src/journal_rag/core/rerank.py) |
 | Hybrid search | Dense and BM25 combined by reciprocal rank fusion; built and tested, off by default | [`core/search.py`](src/journal_rag/core/search.py) |
-| Named entity matching | The model names the person, place or thing asked about, and notes are matched on those words | [`app/chat.py`](src/journal_rag/app/chat.py), [`app/mcp_server.py`](src/journal_rag/app/mcp_server.py) |
+| Named entity matching | The router call names the person, place or thing asked about, and notes are matched on those words | [`app/chat.py`](src/journal_rag/app/chat.py), [`app/mcp_server.py`](src/journal_rag/app/mcp_server.py) |
 | Permissions on data access | Day One is only ever read; the MCP tools are read-only and only two are offered by default | [`app/dayone.py`](src/journal_rag/app/dayone.py), [`app/mcp_server.py`](src/journal_rag/app/mcp_server.py) |
 
 ### Multi-agent patterns
 
 | Concept | How it is used | File |
 |---|---|---|
-| Router pattern | Each question is sent down a path (dated, last or first time, count, all notes). The paths are code, not separate agents | [`app/chat.py`](src/journal_rag/app/chat.py), [`core/router.py`](src/journal_rag/core/router.py) |
+| Router pattern | Date rules and the router call send each question down a path (dated, last or first time, count, all notes); the labeller then picks its answer prompt. The paths are code, not separate agents | [`app/chat.py`](src/journal_rag/app/chat.py) (router call), [`core/router.py`](src/journal_rag/core/router.py) (labeller) |
 
 ### Memory and context
 
