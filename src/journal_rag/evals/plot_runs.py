@@ -41,7 +41,7 @@ WINNERS = {"20261126T203109": "bge-small 150", "20261126T204838": "bge-small 250
            "20261126T213213": "dense 150", "20261126T213259": "dense 250",
            "20261126T214711": "no rerank 150", "20261126T214913": "no rerank 250",
            "20261127T174048": "e4b 150:10",
-           "20261202T213142": "e4b v5"}
+           "20261207T173952": "e4b v14", "20261207T191630": "e4b v14"}  # stage 5: v14 (dev, holdout), adopted 2026-12-07
 METRICS = [("recall5", "recall@5"), ("context_budget_all", "context recall, budget"),
            ("context_all", "context recall, k_final"), ("judge_acc", "judge accuracy")]
 SHOWN_KEYS = ["embed_model", "chunk_tokens", "search_method", "rerank_on", "k_candidates", "k_final", "llm_model",

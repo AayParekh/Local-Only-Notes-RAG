@@ -95,13 +95,15 @@ def tidy(ax, pct_y=True, grid="y"):
         ax.grid(axis=grid, color=GRID, lw=1)
     ax.set_axisbelow(True)
     ax.tick_params(length=0)
-    if pct_y:
-        ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+    if pct_y:   # a narrow range (e.g. 76-78%) needs a decimal, or ticks repeat
+        lo, hi = ax.get_ylim()
+        ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=1 if hi - lo < 0.05 else 0))
 
 
 def titled(fig, title, subtitle):
-    fig.text(0.01, 0.985, title, fontsize=13, weight="bold", color=INK, va="top")
-    fig.text(0.01, 0.935, subtitle, color=INK2, va="top")
+    h = fig.get_figheight()   # placed in inches from the top, so a tall figure (ties) does not push them into the plot
+    fig.text(0.01, 1 - 0.08 / h, title, fontsize=13, weight="bold", color=INK, va="top")
+    fig.text(0.01, 1 - 0.34 / h, subtitle, color=INK2, va="top")
 
 
 def save(fig, plt, out_dir, name):
@@ -188,8 +190,10 @@ def config_label(r, keys):
         parts.append({"embed_model": r["embed"], "chunk_tokens": f"{v}t", "search_method": v,
                       "bm25_stem": "stem" if v == "True" else "no stem", "rerank_on": "rerank" if v == "True" else "no rerank",
                       "k_candidates": f"pool {v}", "k_final": f"k {v}", "llm_model": v,
-                      "prompt_version": v}.get(k, f"{k}={v}"))
-    return " · ".join(parts)
+                      "prompt_version": v, "rare_boost": "no boost" if v in ("0", "0.0") else f"boost {v}",
+                      "think": "think" if v == "True" else "", "gold_context": "gold context" if v == "True" else ""
+                      }.get(k, f"{k}={v}"))
+    return " · ".join(p for p in parts if p)
 
 
 def ties(df, plt, results_dir):
@@ -198,7 +202,9 @@ def ties(df, plt, results_dir):
         s = df[df["stage"] == stage]
         if col == "judge_ok":
             s = s[s["judge_acc"].notna()]
-        s = s.drop_duplicates(LOGGED_KEYS, keep="last")
+        # KB:GOTCHA of repeated runs with the same settings keep the winner's row, else the last; keeping only the last
+        # dropped stage 5's winner (the first of v14's three runs) and left the panel with no blue row
+        s = s.assign(_w=s["winner"] != "").sort_values("_w", kind="stable").drop_duplicates(LOGGED_KEYS, keep="last")
         scores = {i: load_scores(results_dir, r["run_id"], col) for i, r in s.iterrows()}
         scores = {i: v for i, v in scores.items() if v is not None and len(v)}
         if len(scores) < 2:
@@ -216,7 +222,7 @@ def ties(df, plt, results_dir):
     n_rows = [len(p[4]) for p in panels]
     fig, axes = plt.subplots(len(panels), 1, figsize=(10, 1.3 + 0.24 * sum(n_rows) + 0.55 * len(panels)),
                              gridspec_kw={"height_ratios": n_rows}, squeeze=False)
-    fig.subplots_adjust(left=0.30, right=0.97, top=1 - 1.35 / fig.get_figheight(), bottom=0.5 / fig.get_figheight(),
+    fig.subplots_adjust(left=0.39, right=0.97, top=1 - 1.35 / fig.get_figheight(), bottom=0.5 / fig.get_figheight(),
                         hspace=0.9 / max(1, len(panels)) + 0.25)
     for ax, (stage, label, s, best, rows, varying) in zip(axes[:, 0], panels):
         for y, (i, d, lo, hi) in enumerate(rows):
