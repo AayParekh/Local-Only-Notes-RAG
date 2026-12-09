@@ -10,9 +10,10 @@ server config at it (README). Tools:
     search_notes(query, k)   ranked passages with note id, title and score
     mentions_by_date(words)  notes holding a name or keyword, sorted by date
     read_note(note_id)       one whole note or entry
-    ask_notes(question, day=, mention=)  a short cited answer from the local answer model (config.yaml
-                             llm_model, via Ollama), over all notes, the notes dated on a day, or the newest
-                             (or oldest) entry mentioning a word
+    ask_notes(question, day=, days=, last_time_of=, first_time_of=)
+                             a short cited answer from the local answer model (config.yaml llm_model, via
+                             Ollama), over all notes, the notes dated on a day or span, or the newest (or
+                             oldest) entry naming a person, place or thing
 
 Every call first brings the index up to date: notes changed, added or removed since the last call (a folder: by
 modified time; Day One: a full fetch at most every 30 s, re-embedding only changed entries; see vault.py, dayone.py).
@@ -553,7 +554,8 @@ def build_server(notes, tools=None):
 
     @server.tool(annotations=READ_ONLY)
     def read_note(note_id: str) -> Note:
-        """The full text of one note or entry, by the note_id search_notes returned."""
+        """The full text of one note or entry, by the note_id search_notes returned. Text longer than
+        40,000 characters is cut; `truncated` says whether it was."""
         with notes.lock:
             notes.refresh()
             text = notes.note_text(note_id)
