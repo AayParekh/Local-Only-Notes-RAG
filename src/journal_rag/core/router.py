@@ -13,7 +13,7 @@ ATTEMPTS = 2   # a reply that is not valid JSON with a known label is asked once
 # KB:DECISION the definitions say what the question asks for, not where the answer sits in the notes (§5.7 defines list
 # and multi-note by the notes), because the router sees the question only. Where the two differ is what route_check measures.
 # KB:LIMIT (§7 route_check, 2026-12-01) reliable for list (90%) and opinion (93%) only; pick (7%) and multi-note (0%) are
-# properties of the notes, so only the list label drives a path. Edits change PROMPT_SHA and need a new route_check run.
+# properties of the notes. generate.VARIANTS sets what each label does. SYSTEM/SCHEMA edits need a new route_check run.
 SYSTEM = """You sort questions that a person asks about their own private notes (a journal, logs, lists, ideas).
 You see only the question. Pick the one type that best describes what the question asks for:
 
