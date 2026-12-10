@@ -1,4 +1,5 @@
 import argparse
+import datetime
 import hashlib
 import json
 import re
@@ -272,11 +273,19 @@ def norm(s):
     return " ".join(s.translate(_QUOTES).lower().split())
 
 # Labels the chunks with numbers, and builds a prompt for the LLM that includes the question and the numbered passages.
-def build_prompt(question, passages, best_last=False):
-    blocks = [f"[{n}] {text}" for n, text in enumerate(passages, 1)]
+def build_prompt(question, passages, best_last=False, labels=None):
+    """`labels`, if given, are put after each passage's number (date_label); the passages themselves are unchanged."""
+    blocks = [f"[{n}] {labels[n - 1] if labels else ''}{text}" for n, text in enumerate(passages, 1)]
     if best_last:   # print order only; the numbers stay with their passages
         blocks.reverse()
     return "PASSAGES\n\n" + "\n\n".join(blocks) + f"\n\nQUESTION: {question}"
+
+def date_label(day):
+    """The label a passage from a note dated `day` (YYYY-MM-DD, or "") gets in a dated prompt."""
+    if not day:
+        return "(undated) "
+    return f"(dated {day}, a {datetime.date.fromisoformat(day).strftime('%A')}) "
+
 
 # Flags an answer with problems, such as citing a passage that doesn't exist, or quoting text that isn't in the cited passage.
 # Each citation must be followed by a short quote from the cited passage. If the answer says NOT FOUND, it is allowed to have no citations.
@@ -542,9 +551,12 @@ def reply_stats(r, started):
 # (index and score), the passages sent, a list of problems with the citations, the router's label ("" if not routed),
 # and the reply's stats: speed and token counts (reply_stats) plus `thinking`, the thinking text ("" when think is off),
 # and `notes`, the note_id of each passage sent (the MCP server maps citation numbers to notes with it).
-# prompt_question, if given, replaces the question in the answer prompt only; search and the router still see `question`.
+# dated=True labels each passage in the prompt with its note's date (date_label); used when notes were picked by date.
+# KB:GOTCHA (2026-12-10, made-up notes, gemma4:e4b, 3 runs each) "what did I do last Monday?" over that Monday's notes:
+# NOT FOUND 3/3 with undated passages, even with the date spelt out in the question or a line saying every passage is
+# from that day; answered 3/3 once each passage carried "(dated 2026-12-07, a Monday)". Not run through the evals.
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
-                    k=None, chunk_ids=None, gold_ids=None, prompt_question=None):
+                    k=None, chunk_ids=None, gold_ids=None, dated=False):
     check_local(cfg["llm_model"])
     started = time.perf_counter()
     v = variant(cfg)
@@ -556,7 +568,8 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         passages, notes, gold_cut = gold_passages(chunks, vecs, embed_query(model, question, cfg["embed_model"]),
                                                   gold_ids)
         passages, notes = _finish_passages(v, chunks, passages, notes)
-        return _answer(prompt_question or question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
+        return _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut,
+                       dates(chunks) if dated else None)
     # KB:GOTCHA chunk_ids bypasses retrieval (debugging aid, `--chunk-ids`); it ignores kinds and k.
     # If the keyword is in other chunks of the hit's note but not the one sent, search ranked the note right and generation got the wrong
     # piece. If the keyword is in the chunk sent and the model still says NOT FOUND, the problem is the prompt or model; try --think.
@@ -567,13 +580,21 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
     system, passages, label, notes = build_context(question, cfg, chunks, hits)
-    return _answer(prompt_question or question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
+    return _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut,
+                       dates(chunks) if dated else None)
 
 
-def _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut):
-    """The model calls, citation check and stats, once the passages are chosen (answer_question's return value)."""
+def dates(chunks):
+    """{note_id: its date, "" if undated}."""
+    return dict(zip(chunks["note_id"], chunks["date"]))
+
+
+def _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut, note_dates=None):
+    """The model calls, citation check and stats, once the passages are chosen (answer_question's return value).
+    note_dates ({note_id: date}): label each passage with its note's date."""
     cap = THINK_TOKEN_CAP if think else ANSWER_TOKEN_CAP
-    prompt = build_prompt(question, passages, v.get("best_last", False))
+    labels = [date_label(note_dates.get(n, "")) for n in notes] if note_dates is not None else None
+    prompt = build_prompt(question, passages, v.get("best_last", False), labels)
     replies, calls, results = [], [], []
     if v.get("tools"):
         # KB:DECISION (§7 v7) the selection call: temperature 0, no thinking, the tool offered; its calls run in code.
@@ -607,7 +628,8 @@ def _answer(question, cfg, think, started, v, system, passages, notes, label, hi
     # KB:GOTCHA lfm3:1.7b with think=False reasons aloud in the reply, untagged, so the line above misses it, and quotes
     # before [n]; its v3 runs 20261202T114313-123447 scored drafts. Run it with `think: true`
     # (the thinking stays out of the reply).
-    problems = check_citations(text, passages)
+    # a date label is part of what the model was shown: a quote of it ("dated 2026-11-03, a Tuesday") is not flagged
+    problems = check_citations(text, [lab + t for lab, t in zip(labels, passages)] if labels else passages)
     if r.get("done_reason") == "length":   # ollama stopped it at num_predict, so the reply may end mid-sentence or mid-quote
         problems.append(f"{CUT_OFF} {cap} tokens")
     # speed and tokens summed over the selection call and the answer; done_reason is the answer's

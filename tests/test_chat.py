@@ -80,15 +80,16 @@ def test_route_keeps_the_pipeline_when_the_model_is_off(router):
 @pytest.fixture
 def notes(vault_dir, tmp_path, tok, monkeypatch):
     monkeypatch.setattr(search, "embed_query", lambda model, q, name: fake_embed([q])[0])
-    seen = []
+    seen, dated_calls = [], []
 
-    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
+    def fake_answer(question, cfg, model, chunks, vecs, dated=False):
         seen.append(sorted(set(chunks["note_id"])))
+        dated_calls.append(dated)
         return "100 kg for 3 [1]", [], ["p1"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", fake_answer)
     n = mcp_server.Notes(FolderSource(vault_dir), tmp_path / "index", dict(CFG), model=object(),
                          embed_docs=fake_embed, tok=tok)
-    n.seen = seen
+    n.seen, n.dated = seen, dated_calls
     return n
 
 
@@ -128,7 +129,8 @@ def test_reply_for_how_often_counts_without_the_answer_model(notes, router):
     out = respond0(notes, "How often did I squat?", "m", WED)
     lines = out.splitlines()
     assert lines[1] == "▸ count: no title holds every word of 'squat'; counting notes that mention it"
-    assert lines[2].startswith("3 notes mention 'squat'") and "2026-04-02 · 2026-04-02" in out and notes.seen == []
+    assert lines[2].startswith("3 notes mention 'squat'") and "\n  2026-04-02\n" in out and "2026-04-02 · 2026-04-02" not in out
+    assert notes.seen == []
 
 
 def test_steps_and_cost(notes, router):
@@ -158,13 +160,30 @@ def test_when_lists_the_dates_from_the_index(notes, router):
     router["reply"] = {"kind": "when", "target": "squat"}
     text, _ = chat.respond(notes, "When did I squat?", "m", WED)
     assert notes.seen[-1] == ["Daily/2026-04-02.md", "Fitness/Gym log.md", "Fitness/Running.md"]
-    assert "Notes that name 'squat':\n  2026-04-02 · 2026-04-02\n  undated · Gym log" in text
+    assert "Notes that name 'squat':\n  2026-04-02\n  undated · Gym log" in text   # the date once
+    assert notes.dated[-1] is True   # a when question: passages labelled with their dates
+
+
+def test_passages_are_dated_when_notes_are_picked(notes, router):
+    respond0(notes, "What is my best squat?", "m", WED)
+    assert notes.dated[-1] is False   # all notes: the locked prompt, unchanged
+    respond0(notes, "What did I do on April 2?", "m", WED)
+    assert notes.dated[-1] is True
+    router["reply"] = {"kind": "last", "target": "squat"}
+    respond0(notes, "What did I lift the last time I squatted?", "m", WED)
+    assert notes.dated[-1] is True
+
+
+def test_dated_title():
+    assert chat.dated_title("2026-04-02", "2026-04-02 Long run") == "2026-04-02 Long run"
+    assert chat.dated_title("2026-04-02", "Long run") == "2026-04-02 · Long run"
+    assert chat.dated_title("", "Gym log") == "undated · Gym log"
 
 
 def test_second_look_after_not_found(notes, router, monkeypatch):
     calls = []
 
-    def answer(question, cfg, model, chunks, vecs, prompt_question=None):
+    def answer(question, cfg, model, chunks, vecs, dated=False):
         ids = sorted(set(chunks["note_id"]))
         calls.append(ids)
         text = "NOT FOUND" if len(ids) > 4 else "found it [1, 2]"
@@ -235,7 +254,7 @@ def title_only(notes, vault_dir, monkeypatch):
     (vault_dir / "Daily" / "2026-11-14.md").write_text("# Coffee with Tom, Lunch with Priya\n")
     calls = []
 
-    def answer(question, cfg, model, chunks, vecs, prompt_question=None):   # strict, like the locked prompt with a bare title
+    def answer(question, cfg, model, chunks, vecs, dated=False):   # strict, like the locked prompt with a bare title
         calls.append(sorted(set(chunks["note_id"])))
         return "NOT FOUND", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", answer)
@@ -264,7 +283,7 @@ def test_did_lists_the_notes_naming_it(title_only, router):
 def test_did_falls_back_to_meaning(notes, router, monkeypatch):
     calls = []
 
-    def answer(question, cfg, model, chunks, vecs, prompt_question=None):
+    def answer(question, cfg, model, chunks, vecs, dated=False):
         calls.append(sorted(set(chunks["note_id"])))
         return "an answer [1]", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", answer)

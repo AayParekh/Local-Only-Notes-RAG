@@ -166,7 +166,7 @@ def test_read_note_and_unknown_id(server):
 
 
 def test_ask_notes_maps_citations_to_notes(server, monkeypatch):
-    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
+    def fake_answer(question, cfg, model, chunks, vecs, dated=False):
         notes = ["Fitness/Gym log.md", "Daily/2026-04-02.md"]
         return '100 kg for 3 [1] "100 kg for 3 reps"', [], ["p1", "p2"], [], "fact", {"notes": notes, "wall_s": 1.0}
     monkeypatch.setattr(generate, "answer_question", fake_answer)
@@ -283,7 +283,7 @@ def seen(monkeypatch):
     """Replaces the answer model; records which notes each ask_notes call searched."""
     calls = []
 
-    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
+    def fake_answer(question, cfg, model, chunks, vecs, dated=False):
         assert len(chunks) == len(vecs) and list(chunks.index) == list(range(len(chunks)))
         calls.append(sorted(set(chunks["note_id"])))
         nid = chunks.at[0, "note_id"]
@@ -311,23 +311,20 @@ def test_ask_notes_scopes(server, seen):
     assert r["scope"] == "all notes (none mentions 'zebra' word for word, so not the last time by date)"
 
 
-def test_ask_notes_day_names_the_date_to_the_answer_model(server, monkeypatch):
-    # passages carry no dates: without the date in the answer prompt, "last Thursday" over that day's notes was NOT FOUND
+def test_ask_notes_day_dates_the_passages(server, monkeypatch):
+    # passages carried no dates: "last Thursday" over that day's notes was NOT FOUND (see generate.answer_question)
     asked = []
 
-    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
-        asked.append((question, prompt_question))
+    def fake_answer(question, cfg, model, chunks, vecs, dated=False):
+        asked.append((question, dated))
         return "an answer [1]", [], ["p1"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", fake_answer)
     call(server, "ask_notes", {"question": "what happened last Thursday?", "day": "2026-04-02"})
-    question, prompt_question = asked[-1]
-    assert question == "what happened last Thursday?"   # search and the router get the question as asked
-    assert prompt_question.startswith("what happened last Thursday?\n")
-    assert "dated Thursday 2026-04-02, the date this question is about" in prompt_question
+    assert asked[-1] == ("what happened last Thursday?", True)   # the question as asked, the passages dated
     call(server, "ask_notes", {"question": "what happened?", "day": "2026-03-14", "days": 30})
-    assert "dated 2026-03-14 to 2026-04-12, the date" in asked[-1][1]
+    assert asked[-1][1] is True
     call(server, "ask_notes", {"question": "anything"})
-    assert asked[-1] == ("anything", None)   # no date: the prompt keeps the question as asked
+    assert asked[-1] == ("anything", False)   # no date: the prompt is the locked one
 
 
 def test_ask_notes_day_without_notes_answers_without_the_model(server, seen):

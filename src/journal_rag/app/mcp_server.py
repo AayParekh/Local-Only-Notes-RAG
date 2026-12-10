@@ -438,7 +438,7 @@ class Notes:
         return match, len(best), others, [(best[n][1], sorted(shown[s] for s in seen.get(n, ()))) for n in order[:k]]
 
     def answer(self, question, span=None, target="", oldest=False, warn="", scope=None, ids=None, undated=False,
-               on_scope=None):
+               on_scope=None, dated=None):
         """The locked pipeline's answer (an Answer dict), over all notes, the notes dated in `span` (first day,
         number of days; `undated` adds the undated notes), the entries of the last (oldest: first) day mentioning
         `target`, or the notes `ids` (described by `scope`). on_scope(scope) is called once the notes are chosen,
@@ -450,7 +450,6 @@ class Notes:
         # within them. Not evaluated on the journal: its question set has no date questions.
         v = self.vault
         scope = scope or "all notes"
-        prompt_question = None   # the question as the answer model sees it, if not as asked
         nothing = {"citation_check": "none", "problems": [], "sources": [], "passages": [], "label": "", "warning": warn,
                    "prompt_tokens": 0,
                    "reply_tokens": 0, "seconds": 0.0}
@@ -467,13 +466,6 @@ class Notes:
                 return {"answer": f"No notes are dated {when}. The nearest dates with notes: {near}.",
                         "scope": scope, **nothing}
             ids = list(inside.index)
-            # KB:GOTCHA (2026-12-10) passages carry no dates, so "what happened last Monday?" over that Monday's notes
-            # got NOT FOUND: nothing in them says Monday. The answer prompt's question names the date the notes were
-            # picked by (search and the router still get the question as asked).
-            day = f"{start.strftime('%A')} {when}" if days == 1 else when
-            prompt_question = (f"{question}\n(The notes searched are the ones dated {day}, the date this question is "
-                               f"about; every passage below comes from them"
-                               + (" or from an undated note" if undated else "") + ".)")
         elif target:
             picked = self.time_of(target, oldest)
             if picked is None:
@@ -487,6 +479,12 @@ class Notes:
                          + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
         if on_scope:
             on_scope(scope)
+        # KB:GOTCHA (2026-12-10) undated passages: "what happened last Monday?" over that Monday's notes got NOT FOUND
+        # (nothing in them says Monday), and "when did I go hiking with X?" over the note naming X got "on a Tuesday".
+        # So passages are labelled with their dates (generate.answer_question's `dated`) whenever the notes were
+        # picked (by date, by target, or `ids`), or the caller asks; a search of all notes keeps the locked prompt.
+        if dated is None:
+            dated = ids is not None
         chunks, vecs = v.chunks, v.vecs
         if ids is not None:
             keep = chunks["note_id"].isin(ids).to_numpy()
@@ -494,9 +492,8 @@ class Notes:
         try:
             if ids is not None:
                 forget_search_caches(chunks)   # a stale entry for a freed table could share this id
-            dated = {"prompt_question": prompt_question} if prompt_question else {}
             text, _, passages, problems, label, stats = answer_question(question, self.cfg, self.model(), chunks, vecs,
-                                                                        **dated)
+                                                                        **({"dated": True} if dated else {}))
         except SystemExit as e:   # generate.check_local exits on a cloud, remote or missing model
             raise AnswerFailed(f"answer model refused: {e}") from None
         except Exception as e:    # Ollama not running, model not pulled, timeout

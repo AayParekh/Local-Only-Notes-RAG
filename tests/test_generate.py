@@ -71,6 +71,14 @@ def test_best_last_reverses_print_order_but_keeps_numbers():
     assert prompt.endswith("QUESTION: Q?")
 
 
+def test_date_labels_go_after_the_number():
+    from journal_rag.core.generate import date_label
+    assert date_label("2026-12-07") == "(dated 2026-12-07, a Monday) " and date_label("") == "(undated) "
+    prompt = build_prompt("Q?", ["one", "two"], labels=[date_label("2026-12-07"), date_label("")])
+    assert "[1] (dated 2026-12-07, a Monday) one" in prompt and "[2] (undated) two" in prompt
+    assert build_prompt("Q?", ["one"]) == "PASSAGES\n\n[1] one\n\nQUESTION: Q?"   # no labels: unchanged
+
+
 def test_clean_links():
     text = ("See ![[photo.png]] and ![alt](img/pic.jpg). Read [the guide](https://ex.com/a_(b)) "
             "or https://www.example.com/path/page. Keep ![[Another note]].")

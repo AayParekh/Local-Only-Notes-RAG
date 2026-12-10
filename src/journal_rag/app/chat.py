@@ -234,6 +234,11 @@ def standalone(question, history, model):
 
 # ---- the loop ------------------------------------------------------------------------------------------------------
 NOT_FOUND = re.compile(r"^\W*NOT FOUND\W*$")
+
+
+def dated_title(day, title):
+    """"<date> · <title>" for a list line, without the date twice when the title starts with it (Day One titles)."""
+    return title if day and title.startswith(day) else f"{day or 'undated'} · {title}"
 SECOND_LOOK_NOTES = 4
 WHEN_LISTED = 10
 
@@ -315,7 +320,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
             if titled:
                 n = trace["listed"] = len(titled)
                 step(f"count: {n} note title{'s hold' if n != 1 else ' holds'} every word of {target!r}{during}")
-                listed = [f"{d or 'undated'} · {t}" for _, d, t in titled[:mcp_server.MAX_K]]
+                listed = [dated_title(d, t) for _, d, t in titled[:mcp_server.MAX_K]]
                 more = f" (newest {mcp_server.MAX_K} shown)" if n > mcp_server.MAX_K else ""
                 out["answer"] = (f"{n} note{'s are' if n != 1 else ' is'} titled with {target!r}{during}{more}:\n  "
                                  + "\n  ".join(listed)
@@ -327,7 +332,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
             else:
                 n = trace["listed"] = len(named)
                 step(f"count: no title holds every word of {target!r}; counting notes{during} that mention it")
-                listed = [f"{c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in named[:mcp_server.MAX_K]]
+                listed = [dated_title(c.at[i, "date"], c.at[i, "title"]) for i, _ in named[:mcp_server.MAX_K]]
                 more = f" (newest {mcp_server.MAX_K} shown)" if n > mcp_server.MAX_K else ""
                 some = " (no note holds every word; these hold the most)" if match == "some words" else ""
                 out["answer"] = (f"{n} note{'s mention' if n != 1 else ' mentions'} {target!r}{during}{more}{some}:"
@@ -344,12 +349,12 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
                 # the answer "no note names it", with the notes naming it at other times.
                 where = f"the notes{during}" if span else "all notes"
                 step(f"{r[0]}: no note{during} names {target!r}; searching {where} by meaning")
-                a = run(span=span, scope=f"all notes (none names {target!r} word for word)")
+                a = run(span=span, scope=f"all notes (none names {target!r} word for word)", dated=True)
                 if NOT_FOUND.match(a["answer"]) or not a["sources"]:
                     out["answer"] = f"No note{during} names {target!r}, and searching {where} by meaning found nothing."
                     if outside:
                         out["answer"] += f"\n\nNotes that name it at other times (newest {min(5, len(outside))}):\n" + \
-                            "\n".join(f"  {c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in outside[:5])
+                            "\n".join(f"  {dated_title(c.at[i, 'date'], c.at[i, 'title'])}" for i, _ in outside[:5])
                     a = None
             else:
                 n = trace["listed"] = len(named)
@@ -358,7 +363,7 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
                 if NOT_FOUND.match(a["answer"]):
                     a = {**a, "answer": f"The passages do not say it in so many words; the notes{during} that name "
                                         f"{target!r} are listed below."}
-                listed = [f"{c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in named[:WHEN_LISTED]]
+                listed = [dated_title(c.at[i, "date"], c.at[i, "title"]) for i, _ in named[:WHEN_LISTED]]
                 more = f" (newest {WHEN_LISTED} of {n})" if n > WHEN_LISTED else ""
                 extra = f"\n\nNotes{during} that name {target!r}{more}:\n" + "\n".join(f"  {x}" for x in listed)
         else:
