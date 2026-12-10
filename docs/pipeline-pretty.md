@@ -1,3 +1,12 @@
+<!-- Re-render both charts (PNG, PDF) after editing their mermaid blocks; Attachments/7E5D776D-...png is a copy of
+pipeline-pretty.png (DESIGN.md embeds it). Mermaid CLI 11: version 12 stacks ③ and ④ vertically and drops the curves.
+Copy each ```mermaid block to <name>.mmd, then:
+  npx -y @mermaid-js/mermaid-cli@11 -i pipeline.mmd -o docs/pipeline.png -s 3 -b white
+  npx -y @mermaid-js/mermaid-cli@11 -i pipeline.mmd -o docs/pipeline.pdf --pdfFit -b white
+  npx -y @mermaid-js/mermaid-cli@11 -i pipeline-pretty.mmd -o docs/pipeline-pretty.png -s 3 -b white --cssFile docs/pipeline-pretty.css
+  npx -y @mermaid-js/mermaid-cli@11 -i pipeline-pretty.mmd -o docs/pipeline-pretty.pdf --pdfFit -b white --cssFile docs/pipeline-pretty.css
+  cp docs/pipeline-pretty.png Attachments/7E5D776D-2A8C-4768-AFC1-A610F1A6A8B1.png
+-->
 # Pipeline at a glance (styled copy)
 
 The same chart as [pipeline.md](pipeline.md), styled for a report. Coral steps call a local model through Ollama;
@@ -56,7 +65,7 @@ flowchart TB
     direction LR
     DENSE("Dense search<br/>+ rare-word bonus<br/>→ top 10 chunks"):::step
     QTYPE("Label the question<br/>fact · pick · list ·<br/>multi-note · opinion"):::llm
-    GEN("Answer: gemma4:e4b<br/>cite [n] + quote<br/>or NOT FOUND"):::llm
+    GEN("Answer: gemma4:e4b<br/>passages dated if ②<br/>picked the entries<br/>cite [n] + quote<br/>or NOT FOUND"):::llm
     CHK("Citation check (code)<br/>quotes are in passages"):::step
     DENSE --> QTYPE --> GEN --> CHK
   end

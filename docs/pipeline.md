@@ -3,7 +3,8 @@
 One chart, from pulling Day One entries to serving an answer. It follows the code as of December 2026 (prompt
 `v14`, `config.yaml`); `context.md` explains why each step is the way it is. Orange steps call a local model through
 Ollama; every other step is plain code. Dashed arrows are fallbacks. Only a follow-up question is rewritten; the
-kind and target named in ② only choose which entries are searched, and the question reaches ③ unchanged.
+kind and target named in ② only choose which entries are searched, and the question reaches ③ unchanged. When ②
+picked the entries (anything but "all entries"), each passage the answer model reads is labelled with its date.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 18, "rankSpacing": 30, "padding": 6, "subGraphTitleMargin": {"top": 4, "bottom": 6}}}}%%
@@ -33,8 +34,8 @@ flowchart TB
     DATE["Date rules (regex)<br/>'last week', 'in March'<br/>→ a span of days"]
     TGT["Name kind + target<br/>'last time I saw Sam'<br/>→ last + Sam"]:::llm
     CNT[/"count: dated list of<br/>entries titled with it"/]:::io
-    WD["when / did: entries<br/>holding the target's words"]
-    LF["last / first: newest or<br/>oldest day holding them"]
+    WD["when / did: entries<br/>holding the target's words<br/>or a name spelt like it"]
+    LF["last / first: newest or<br/>oldest day holding them<br/>or a name spelt like it"]
     DAY["day / period:<br/>entries in the span"]
     ALL["otherwise:<br/>all entries"]
     IN -->|follow-up| RW --> DATE
@@ -45,13 +46,16 @@ flowchart TB
     TGT -->|last / first| LF
     DATE -->|date only| DAY
     DATE -->|neither| ALL
+    WD -.->|"no word match,<br/>date given"| DAY
+    WD -.->|"no word match"| ALL
+    LF -.->|"no word match"| ALL
   end
 
   subgraph RAG["③ Retrieve and answer within those entries"]
     direction LR
     DENSE["Dense search<br/>+ rare-word bonus<br/>→ top 10 chunks"]
     QTYPE["Label the question<br/>fact · pick · list ·<br/>multi-note · opinion"]:::llm
-    GEN["Answer: gemma4:e4b<br/>cite [n] + quote<br/>or NOT FOUND"]:::llm
+    GEN["Answer: gemma4:e4b<br/>passages dated if ②<br/>picked the entries<br/>cite [n] + quote<br/>or NOT FOUND"]:::llm
     CHK["Citation check (code)<br/>quotes are in passages"]
     DENSE --> QTYPE --> GEN --> CHK
   end
