@@ -82,7 +82,7 @@ def notes(vault_dir, tmp_path, tok, monkeypatch):
     monkeypatch.setattr(search, "embed_query", lambda model, q, name: fake_embed([q])[0])
     seen = []
 
-    def fake_answer(question, cfg, model, chunks, vecs):
+    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
         seen.append(sorted(set(chunks["note_id"])))
         return "100 kg for 3 [1]", [], ["p1"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", fake_answer)
@@ -164,7 +164,7 @@ def test_when_lists_the_dates_from_the_index(notes, router):
 def test_second_look_after_not_found(notes, router, monkeypatch):
     calls = []
 
-    def answer(question, cfg, model, chunks, vecs):
+    def answer(question, cfg, model, chunks, vecs, prompt_question=None):
         ids = sorted(set(chunks["note_id"]))
         calls.append(ids)
         text = "NOT FOUND" if len(ids) > 4 else "found it [1, 2]"
@@ -235,7 +235,7 @@ def title_only(notes, vault_dir, monkeypatch):
     (vault_dir / "Daily" / "2026-11-14.md").write_text("# Coffee with Tom, Lunch with Priya\n")
     calls = []
 
-    def answer(question, cfg, model, chunks, vecs):   # strict, like the locked prompt with a bare title
+    def answer(question, cfg, model, chunks, vecs, prompt_question=None):   # strict, like the locked prompt with a bare title
         calls.append(sorted(set(chunks["note_id"])))
         return "NOT FOUND", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", answer)
@@ -251,7 +251,24 @@ def test_did_lists_the_notes_naming_it(title_only, router):
     assert r["answer"].endswith("Notes dated 2026-11-01 to 2026-11-30 that name 'Priya':\n"
                                 "  2026-11-14 · Coffee with Tom, Lunch with Priya")
     r = chat.reply(title_only, "Did I see Priya in October?", "m", WED)
-    assert r["answer"] == ("No note dated 2026-10-01 to 2026-10-31 names 'Priya'.\n\nNotes that name it at other "
+    assert r["answer"] == ("No note dated 2026-10-01 to 2026-10-31 names 'Priya', and searching the notes dated "
+                           "2026-10-01 to 2026-10-31 by meaning found nothing.\n\nNotes that name it at other "
                            "times (newest 1):\n  2026-11-14 · Coffee with Tom, Lunch with Priya")
     router["reply"] = {"kind": "did", "target": "Lisbon"}
-    assert chat.reply(title_only, "Have I ever been to Lisbon?", "m", WED)["answer"] == "No note names 'Lisbon'."
+    runs = len(title_only.calls)
+    r = chat.reply(title_only, "Have I ever been to Lisbon?", "m", WED)
+    assert len(title_only.calls) == runs + 1 and len(title_only.calls[-1]) > 2   # all notes searched by meaning
+    assert r["answer"] == "No note names 'Lisbon', and searching all notes by meaning found nothing."
+
+
+def test_did_falls_back_to_meaning(notes, router, monkeypatch):
+    calls = []
+
+    def answer(question, cfg, model, chunks, vecs, prompt_question=None):
+        calls.append(sorted(set(chunks["note_id"])))
+        return "an answer [1]", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
+    monkeypatch.setattr(generate, "answer_question", answer)
+    router["reply"] = {"kind": "did", "target": "Lisbon"}
+    r = chat.reply(notes, "Have I ever been to Lisbon?", "m", WED)
+    assert len(calls[-1]) > 2 and r["answer"] == "an answer [1]"
+    assert any("searching all notes by meaning" in s for s in r["steps"])

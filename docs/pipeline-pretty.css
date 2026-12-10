@@ -1,0 +1,5 @@
+/* Extra styling for the exported pipeline-pretty PNG/PDF (mmdc --cssFile); GitHub ignores it. */
+.edgeLabel, .edgeLabel p, .edgeLabel span { background-color: transparent !important; color: #475569 !important; font-size: 14px !important; }
+.labelBkg { background-color: transparent !important; }
+.flowchart-link { stroke: #94a3b8 !important; }
+marker path { fill: #94a3b8 !important; stroke: #94a3b8 !important; }

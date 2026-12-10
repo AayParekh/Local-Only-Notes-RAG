@@ -166,7 +166,7 @@ def test_read_note_and_unknown_id(server):
 
 
 def test_ask_notes_maps_citations_to_notes(server, monkeypatch):
-    def fake_answer(question, cfg, model, chunks, vecs):
+    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
         notes = ["Fitness/Gym log.md", "Daily/2026-04-02.md"]
         return '100 kg for 3 [1] "100 kg for 3 reps"', [], ["p1", "p2"], [], "fact", {"notes": notes, "wall_s": 1.0}
     monkeypatch.setattr(generate, "answer_question", fake_answer)
@@ -199,6 +199,36 @@ def test_mentions_by_date_puts_dated_mentions_first(server):
     assert first["note_id"] == "Daily/2026-04-02.md" and first["date"] == "2026-04-02"
     assert first["matched"] == ["squat"]
     assert [x["date"] for x in r["results"][1:]] == ["", ""]   # undated notes come last
+
+
+def test_near_name():
+    assert mcp_server.near_name("sam", "samantha") and mcp_server.near_name("samantha", "sam")
+    assert mcp_server.near_name("priya", "pryia") and mcp_server.near_name("christopher", "kristopher")
+    assert not mcp_server.near_name("tom", "tim")      # too short for a typo
+    assert not mcp_server.near_name("al", "alex")      # too short for a prefix
+    assert not mcp_server.near_name("maya", "mara")
+    assert mcp_server.edit_distance("priya", "pryia") == 1 and mcp_server.edit_distance("abc", "") == 3
+
+
+def test_mentions_match_names_spelt_another_way(vault_dir, tmp_path, tok, fake_query):
+    # made-up names: a nickname, a typo, and a common word ("same") that must not count as a name
+    (vault_dir / "Daily" / "2026-05-01.md").write_text("# Lunch\nLunch with Katarina. We ordered the same thing.\n")
+    (vault_dir / "Daily" / "2026-05-09.md").write_text("# Walk\nA long walk with Pryia by the river.\n")
+    (vault_dir / "Daily" / "2026-05-10.md").write_text("# Same again\nSame route as before, alone.\n")
+    notes = mcp_server.Notes(FolderSource(vault_dir), tmp_path / "index", dict(CFG), model=object(),
+                             embed_docs=fake_embed, tok=tok)
+    server = mcp_server.build_server(notes)
+    r = call(server, "mentions_by_date", {"words": "Kat"}).structured_content
+    names = notes._name_words()
+    assert "katarina" in names and "pryia" in names and "same" not in names   # "same" is also written lowercase
+    assert r["match"] == "all words" and [x["note_id"] for x in r["results"]] == ["Daily/2026-05-01.md"]
+    assert r["results"][0]["matched"] == ["katarina (for kat)"]
+    r = call(server, "mentions_by_date", {"words": "Priya"}).structured_content
+    assert [x["note_id"] for x in r["results"]] == ["Daily/2026-05-09.md"]
+    # an exact match exists: no spelling matches are added
+    (vault_dir / "Daily" / "2026-05-20.md").write_text("# Call\nCalled Kat.\n")
+    r = call(server, "mentions_by_date", {"words": "Kat"}).structured_content
+    assert [x["note_id"] for x in r["results"]] == ["Daily/2026-05-20.md"] and r["results"][0]["matched"] == ["kat"]
 
 
 def test_parse_day():
@@ -253,7 +283,7 @@ def seen(monkeypatch):
     """Replaces the answer model; records which notes each ask_notes call searched."""
     calls = []
 
-    def fake_answer(question, cfg, model, chunks, vecs):
+    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
         assert len(chunks) == len(vecs) and list(chunks.index) == list(range(len(chunks)))
         calls.append(sorted(set(chunks["note_id"])))
         nid = chunks.at[0, "note_id"]
@@ -275,8 +305,29 @@ def test_ask_notes_scopes(server, seen):
     assert r.structured_content["scope"].startswith("the last time: 1 note dated 2026-04-02 mentioning 'squat'")
     r = call(server, "ask_notes", {"question": "the first time I squatted?", "first_time_of": "squats"})
     assert seen[-1] == ["Daily/2026-04-02.md"]   # the only dated note that mentions squats; undated ones come last
+    # no note holds the word: all notes are searched by meaning, and the scope says it is not by date
     r = call(server, "ask_notes", {"question": "?", "last_time_of": "zebra"}).structured_content
-    assert r["answer"] == "No note mentions 'zebra'." and r["sources"] == []
+    assert len(seen[-1]) > 2 and r["answer"] == "an answer [1]"
+    assert r["scope"] == "all notes (none mentions 'zebra' word for word, so not the last time by date)"
+
+
+def test_ask_notes_day_names_the_date_to_the_answer_model(server, monkeypatch):
+    # passages carry no dates: without the date in the answer prompt, "last Thursday" over that day's notes was NOT FOUND
+    asked = []
+
+    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
+        asked.append((question, prompt_question))
+        return "an answer [1]", [], ["p1"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
+    monkeypatch.setattr(generate, "answer_question", fake_answer)
+    call(server, "ask_notes", {"question": "what happened last Thursday?", "day": "2026-04-02"})
+    question, prompt_question = asked[-1]
+    assert question == "what happened last Thursday?"   # search and the router get the question as asked
+    assert prompt_question.startswith("what happened last Thursday?\n")
+    assert "dated Thursday 2026-04-02, the date this question is about" in prompt_question
+    call(server, "ask_notes", {"question": "what happened?", "day": "2026-03-14", "days": 30})
+    assert "dated 2026-03-14 to 2026-04-12, the date" in asked[-1][1]
+    call(server, "ask_notes", {"question": "anything"})
+    assert asked[-1] == ("anything", None)   # no date: the prompt keeps the question as asked
 
 
 def test_ask_notes_day_without_notes_answers_without_the_model(server, seen):

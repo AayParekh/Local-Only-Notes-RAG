@@ -338,16 +338,19 @@ def reply(notes, question, router_model, today=None, on_step=None, history=None)
             # period, if one is given) are searched by the pipeline, and their dates and titles from the index are
             # listed under its answer. The answer model had used an entry's own "today" instead of its date, and said
             # NOT FOUND to "did I hang out with <person> in November?" over an entry that was only a title naming them.
-            if not named and r[0] == "when" and span is None:
-                step(f"when: no note names {target!r}; searching all notes")
-                a = run()
-            elif not named:
-                step(f"{r[0]}: no note{during} names {target!r}")
-                out["answer"] = f"No note{during} names {target!r}."
-                if outside:
-                    out["answer"] += f"\n\nNotes that name it at other times (newest {min(5, len(outside))}):\n" + \
-                        "\n".join(f"  {c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in outside[:5])
-                a = None
+            if not named:
+                # KB:DECISION (2026-12-10) no note (in the period) names the target word for word: search those notes
+                # by meaning anyway ("my sister" for her name, "Samantha" for "Sam"); only if that finds nothing is
+                # the answer "no note names it", with the notes naming it at other times.
+                where = f"the notes{during}" if span else "all notes"
+                step(f"{r[0]}: no note{during} names {target!r}; searching {where} by meaning")
+                a = run(span=span, scope=f"all notes (none names {target!r} word for word)")
+                if NOT_FOUND.match(a["answer"]) or not a["sources"]:
+                    out["answer"] = f"No note{during} names {target!r}, and searching {where} by meaning found nothing."
+                    if outside:
+                        out["answer"] += f"\n\nNotes that name it at other times (newest {min(5, len(outside))}):\n" + \
+                            "\n".join(f"  {c.at[i, 'date'] or 'undated'} · {c.at[i, 'title']}" for i, _ in outside[:5])
+                    a = None
             else:
                 n = trace["listed"] = len(named)
                 ids = [c.at[i, "note_id"] for i, _ in named]

@@ -264,6 +264,32 @@ def keyword_stems(words):
     return given
 
 
+def edit_distance(a, b):
+    """Edits (insert, delete, substitute, swap two neighbours) that turn a into b."""
+    prev2, prev = None, list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] != b[j - 1]))
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+def near_name(given, word):
+    """True when `word` (a name from the notes) may be `given` spelt another way, both lowercase: one starts with the
+    other, the shorter at least 3 letters ("sam", "samantha"), or a typo apart (1 edit from 5 letters, 2 from 8)."""
+    short, longer = sorted((given, word), key=len)
+    if len(short) >= 3 and longer.startswith(short):
+        return True
+    allowed = 2 if len(short) >= 8 else 1 if len(short) >= 5 else 0
+    return allowed > 0 and len(longer) - len(short) <= allowed and edit_distance(given, word) <= allowed
+
+
+NAME_WORD = re.compile(r"[A-Za-z]{3,}")   # ASCII, like search.TOKEN, so a name's stem is one search token
+
+
 def forget_search_caches(chunks):
     """Drop search.py's cached word tables for this chunk table (they are keyed by id(chunks))."""
     # KB:GOTCHA ask_notes passes search a temporary subset of the index; once freed, its id can be reused by another
@@ -295,6 +321,7 @@ class Notes:
         self.lock = threading.Lock()   # tools run in worker threads; one call at a time (one answer model anyway)
         self.vault = Vault(source, index_dir, cfg, self._embed_docs, tok)
         self._tokens = None   # mentions_by_date's word sets; reset whenever the index changes
+        self._names = None    # and the notes' names (see _name_words)
 
     def model(self):
         if self._model is None:
@@ -316,7 +343,7 @@ class Notes:
         t0 = time.perf_counter()
         stats = self.vault.refresh()
         if stats["changed"] or stats["removed"]:
-            self._tokens = None
+            self._tokens = self._names = None
             log(f"index updated in {time.perf_counter() - t0:.1f} s: {stats['changed']} notes changed, "
                 f"{stats['removed']} removed, {stats['embedded']} chunks embedded; "
                 f"{stats['notes']} notes, {stats['chunks']} chunks")
@@ -348,22 +375,48 @@ class Notes:
             self._tokens = [set(tokenize(t, True)) for t in self.vault.chunks["embed_text"]]
         return self._tokens
 
+    def _name_words(self):
+        """{lowercase word: its stem} for the words the notes only ever write capitalised: names, in practice."""
+        # KB:LIMIT a name the notes also write in lowercase ("Rose", "rose"; a journal typed without capitals) is
+        # not a name here, so it gets no spelling match; a common word seen only at sentence starts slips in.
+        if self._names is None:
+            from journal_rag.core.search import tokenize
+            upper, lower = set(), set()
+            for t in self.vault.chunks["embed_text"]:
+                for w in NAME_WORD.findall(t):
+                    (upper if w[0].isupper() else lower).add(w.lower())
+            self._names = {w: tokenize(w, True)[0] for w in upper - lower}
+        return self._names
+
     def mentions(self, words, oldest_first, k):
         """(match kind, notes matched, [(chunk index, matched words)] for the first k notes by date)."""
         # KB:DECISION (§5.10) a note matches if it holds ANY of the words, not all: "Sam Lee" must find the newest
         # entry even if it only says "Sam". Each result lists its matched words so the client can judge.
-        # KB:LIMIT exact words after stemming: "Samantha" does not match "Sam"; a misspelling does not match.
         from journal_rag.core.search import search
         given = keyword_stems(words)
         if not given:
             raise ToolError("give a name, place or keyword, e.g. 'Sam' or 'climbing'")
         c = self.vault.chunks
+        tokens = self._token_sets()
+        alias = {s: s for s in given}   # a stem in the notes -> the given stem it stands for
+        shown = dict(given)             # a stem in the notes -> how it is listed in `matched`
+        # KB:DECISION (2026-12-10) a given word no note holds exactly also matches the notes' names spelt like it
+        # (near_name: "Sam" finds "Samantha", "Priya" finds "Pryia"), shown as "samantha (for sam)". Only for words
+        # with no exact match, so "Sam" does not also pull in "Samuel" when the notes say "Sam". Not evaluated.
+        missing = {s for s in given if not any(s in toks for toks in tokens)}
+        for w, stem in self._name_words().items() if missing else ():
+            for s in missing:
+                if stem not in alias and near_name(given[s], w):
+                    alias[stem], shown[stem] = s, f"{w} (for {given[s]})"
         best, found = {}, {}   # note_id -> (words matched in its best chunk, chunk index); -> all words matched
-        for i, toks in enumerate(self._token_sets()):
-            hit = toks.intersection(given)
-            if hit:
+        seen = {}              # note_id -> the note stems that matched, for `matched`
+        for i, toks in enumerate(tokens):
+            hit_stems = toks.intersection(alias)
+            if hit_stems:
+                hit = {alias[t] for t in hit_stems}
                 nid = c.at[i, "note_id"]
                 found.setdefault(nid, set()).update(hit)
+                seen.setdefault(nid, set()).update(hit_stems)
                 if nid not in best or len(hit) > best[nid][0]:
                     best[nid] = (len(hit), i)
         # KB:DECISION (2026-12-06) when some notes hold EVERY given word, only those are returned: listed with notes
@@ -382,7 +435,7 @@ class Notes:
                        key=lambda n: c.at[best[n][1], "date"], reverse=not oldest_first)
         order = dated + sorted(n for n in best if not c.at[best[n][1], "date"])   # undated last, by id
         order.sort(key=lambda n: -len(found.get(n, ())))   # some words: the most words first; stable keeps dates
-        return match, len(best), others, [(best[n][1], sorted(given[s] for s in found.get(n, ()))) for n in order[:k]]
+        return match, len(best), others, [(best[n][1], sorted(shown[s] for s in seen.get(n, ()))) for n in order[:k]]
 
     def answer(self, question, span=None, target="", oldest=False, warn="", scope=None, ids=None, undated=False,
                on_scope=None):
@@ -397,6 +450,7 @@ class Notes:
         # within them. Not evaluated on the journal: its question set has no date questions.
         v = self.vault
         scope = scope or "all notes"
+        prompt_question = None   # the question as the answer model sees it, if not as asked
         nothing = {"citation_check": "none", "problems": [], "sources": [], "passages": [], "label": "", "warning": warn,
                    "prompt_tokens": 0,
                    "reply_tokens": 0, "seconds": 0.0}
@@ -413,14 +467,24 @@ class Notes:
                 return {"answer": f"No notes are dated {when}. The nearest dates with notes: {near}.",
                         "scope": scope, **nothing}
             ids = list(inside.index)
+            # KB:GOTCHA (2026-12-10) passages carry no dates, so "what happened last Monday?" over that Monday's notes
+            # got NOT FOUND: nothing in them says Monday. The answer prompt's question names the date the notes were
+            # picked by (search and the router still get the question as asked).
+            day = f"{start.strftime('%A')} {when}" if days == 1 else when
+            prompt_question = (f"{question}\n(The notes searched are the ones dated {day}, the date this question is "
+                               f"about; every passage below comes from them"
+                               + (" or from an undated note" if undated else "") + ".)")
         elif target:
             picked = self.time_of(target, oldest)
             if picked is None:
-                return {"answer": f"No note mentions {target!r}.", "scope": f"notes mentioning {target!r}", **nothing}
-            ids, when, matched = picked
-            scope = (f"the {'first' if oldest else 'last'} time: {len(ids)} note{'s' if len(ids) > 1 else ''} "
-                     f"dated {when or 'undated'} mentioning {target!r} (matched {', '.join(matched)}): "
-                     + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
+                # KB:DECISION (2026-12-10) no note holds the target's words ("Samantha" for "Sam", a misspelling, "my
+                # sister" for her name): search all notes by meaning, not "no note mentions it"; the scope says so.
+                scope = f"all notes (none mentions {target!r} word for word, so not the {'first' if oldest else 'last'} time by date)"
+            else:
+                ids, when, matched = picked
+                scope = (f"the {'first' if oldest else 'last'} time: {len(ids)} note{'s' if len(ids) > 1 else ''} "
+                         f"dated {when or 'undated'} mentioning {target!r} (matched {', '.join(matched)}): "
+                         + "; ".join(v.chunks.loc[v.chunks["note_id"] == n, "title"].iloc[0] for n in ids))
         if on_scope:
             on_scope(scope)
         chunks, vecs = v.chunks, v.vecs
@@ -430,7 +494,9 @@ class Notes:
         try:
             if ids is not None:
                 forget_search_caches(chunks)   # a stale entry for a freed table could share this id
-            text, _, passages, problems, label, stats = answer_question(question, self.cfg, self.model(), chunks, vecs)
+            dated = {"prompt_question": prompt_question} if prompt_question else {}
+            text, _, passages, problems, label, stats = answer_question(question, self.cfg, self.model(), chunks, vecs,
+                                                                        **dated)
         except SystemExit as e:   # generate.check_local exits on a cloud, remote or missing model
             raise AnswerFailed(f"answer model refused: {e}") from None
         except Exception as e:    # Ollama not running, model not pulled, timeout

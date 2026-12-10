@@ -163,7 +163,7 @@ def test_last_time_of_takes_every_entry_on_that_day(entries_file, tmp_path, tok,
     monkeypatch.setattr(search, "embed_query", lambda model, q, name: fake_embed([q])[0])
     calls = []
 
-    def fake_answer(question, cfg, model, chunks, vecs):
+    def fake_answer(question, cfg, model, chunks, vecs, prompt_question=None):
         calls.append(sorted(set(chunks["note_id"])))
         return "x [1]", [], ["p"], [], "fact", {"notes": [chunks.at[0, "note_id"]], "wall_s": 0.1}
     monkeypatch.setattr(generate, "answer_question", fake_answer)

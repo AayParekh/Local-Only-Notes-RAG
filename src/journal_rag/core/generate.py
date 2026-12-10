@@ -542,8 +542,9 @@ def reply_stats(r, started):
 # (index and score), the passages sent, a list of problems with the citations, the router's label ("" if not routed),
 # and the reply's stats: speed and token counts (reply_stats) plus `thinking`, the thinking text ("" when think is off),
 # and `notes`, the note_id of each passage sent (the MCP server maps citation numbers to notes with it).
+# prompt_question, if given, replaces the question in the answer prompt only; search and the router still see `question`.
 def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
-                    k=None, chunk_ids=None, gold_ids=None):
+                    k=None, chunk_ids=None, gold_ids=None, prompt_question=None):
     check_local(cfg["llm_model"])
     started = time.perf_counter()
     v = variant(cfg)
@@ -555,7 +556,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         passages, notes, gold_cut = gold_passages(chunks, vecs, embed_query(model, question, cfg["embed_model"]),
                                                   gold_ids)
         passages, notes = _finish_passages(v, chunks, passages, notes)
-        return _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
+        return _answer(prompt_question or question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
     # KB:GOTCHA chunk_ids bypasses retrieval (debugging aid, `--chunk-ids`); it ignores kinds and k.
     # If the keyword is in other chunks of the hit's note but not the one sent, search ranked the note right and generation got the wrong
     # piece. If the keyword is in the chunk sent and the model still says NOT FOUND, the problem is the prompt or model; try --think.
@@ -566,7 +567,7 @@ def answer_question(question, cfg, model, chunks, vecs, kinds=None, think=False,
         hits = search(question, cfg, model, chunks, vecs,
                       top_k=k or cfg["k_final"], kinds=kinds, collapse=False)
     system, passages, label, notes = build_context(question, cfg, chunks, hits)
-    return _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
+    return _answer(prompt_question or question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut)
 
 
 def _answer(question, cfg, think, started, v, system, passages, notes, label, hits, gold_cut):
